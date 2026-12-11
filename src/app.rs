@@ -21,6 +21,7 @@ use crate::{
     file::File,
     git::{self, Change, Git},
     keys,
+    prompt::Prompt,
     sessions::{self, Sessions, Tab},
     shell::{Events, Shell, Size},
     state::{self, Saved, State},
@@ -58,6 +59,10 @@ pub struct App {
     pub message: String,
     pub should_quit: bool,
     pending: Option<Pending>,
+    /// The question of where a new session starts, while it is being asked.
+    pub prompt: Option<Prompt>,
+    /// The directory vilu was started in. Tabs elsewhere say where they are.
+    home: PathBuf,
     /// What a new session runs, or `None` when the user's shell stands in for it.
     command: Option<Vec<String>>,
     /// What is saved about each session, by terminal id.
@@ -113,7 +118,7 @@ impl App {
                     let shell = Shell::spawn(0, size, None, None, events.clone())?;
                     message = format!("{err}. Started your shell instead.");
                     session_command = None;
-                    started.push((shell, Saved::fresh(&[], here)));
+                    started.push((shell, Saved::fresh(&[], here.clone())));
                 }
             }
         }
@@ -122,6 +127,7 @@ impl App {
         let (shell, plan) = started.next().expect("a session was started");
         let tree = Tree::new(plan.dir.clone());
         let mut app = App::assemble(shell, plan, tree, windows, events, session_command);
+        app.home = here;
         for (shell, plan) in started {
             app.add_session(shell, plan);
         }
@@ -204,6 +210,8 @@ impl App {
             message: String::new(),
             should_quit: false,
             pending: None,
+            prompt: None,
+            home: plan.dir.clone(),
             command,
             saved: HashMap::from([(terminal, plan)]),
             current_session: terminal,
@@ -326,7 +334,7 @@ impl App {
                 let terminal = buffer.shell()?.id;
                 Some(sessions::Row {
                     terminal,
-                    name: self.saved.get(&terminal)?.name.clone(),
+                    name: label(self.saved.get(&terminal)?, &self.home),
                     current: terminal == self.current_session,
                 })
             })
@@ -351,11 +359,12 @@ impl App {
         self.buffers[self.fallback_buffer()].shell()
     }
 
-    /// The shell that keys and pastes go to: the focused window's, in Terminal mode.
+    /// The shell that keys and pastes go to: the focused window's, in
+    /// Terminal mode, unless the prompt is taking them.
     pub fn input_shell(&self) -> Option<&Shell> {
         let window = &self.windows[self.focus];
         let shell = self.buffers[window.buffer].shell();
-        shell.filter(|_| window.insert)
+        shell.filter(|_| window.insert && self.prompt.is_none())
     }
 
     pub fn tree_mut(&mut self) -> Option<&mut Tree> {
@@ -384,6 +393,10 @@ impl App {
     }
 
     fn dispatch(&mut self, key: KeyEvent) -> Vec<u8> {
+        if self.prompt.is_some() {
+            self.on_prompt(key);
+            return Vec::new();
+        }
         let is_prefix = keys::is_ctrl(key, PREFIX);
         let pending = self.pending.take();
         self.prefix_at = None;
@@ -425,6 +438,7 @@ impl App {
                 self.focus_next()
             }
             (Pending::Prefix, KeyCode::Char('c')) => self.new_session(),
+            (Pending::Prefix, KeyCode::Char('C')) => self.ask_where(),
             (Pending::Prefix, KeyCode::Char('t')) => self.toggle_side(),
             // Leaves with the sessions still saved, to be restored next time.
             (Pending::Prefix, KeyCode::Char('q')) => self.should_quit = true,
@@ -482,6 +496,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('o') => self.open_under_cursor(),
             KeyCode::Char('q') => self.close_view(),
             KeyCode::Char('-') => self.tree_up(),
+            KeyCode::Char('s') => self.session_under_cursor(),
             // In the side column: the files, or the changes.
             KeyCode::Char('f') if self.focus == SIDE => self.show_in_side(false),
             KeyCode::Char('c') if self.focus == SIDE => self.show_in_side(true),
@@ -541,7 +556,68 @@ impl App {
     /// Start another session, in the directory the tree shows.
     fn new_session(&mut self) {
         let tree = self.tree_mut().map(|tree| tree.root.clone());
-        let dir = tree.unwrap_or_default();
+        self.new_session_in(tree.unwrap_or_default());
+    }
+
+    /// In the tree: start a session in the directory under the cursor, or
+    /// the one that holds the file there.
+    fn session_under_cursor(&mut self) {
+        let window = &self.windows[self.focus];
+        let Kind::Tree(tree) = &self.buffers[window.buffer].kind else {
+            return;
+        };
+        let dir = match tree.entry(window.row) {
+            Some(entry) if entry.is_dir => Some(entry.path.as_path()),
+            Some(entry) => entry.path.parent(),
+            None => Some(tree.root.as_path()),
+        };
+        if let Some(dir) = dir.map(Path::to_path_buf) {
+            self.new_session_in(dir);
+        }
+    }
+
+    /// Ask which directory to start a session in, beginning from where the
+    /// current session is.
+    fn ask_where(&mut self) {
+        let saved = self.saved.get(&self.current_session);
+        let dir = self.shell().and_then(Shell::cwd);
+        let dir = dir.or_else(|| Some(saved?.dir.clone()));
+        self.prompt = Some(Prompt::new(dir.unwrap_or_else(|| self.home.clone())));
+    }
+
+    /// A key typed at the prompt. With Ctrl, `j` and `k` (or `n` and `p`)
+    /// move through the matches, `l` steps into one and `h` back out; Tab
+    /// completes, Enter starts the session and Esc gives up.
+    fn on_prompt(&mut self, key: KeyEvent) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => self.prompt = None,
+            KeyCode::Char('c' | 'g') if ctrl => self.prompt = None,
+            KeyCode::Char('u') if ctrl => prompt.clear(),
+            KeyCode::Char('w' | 'h') if ctrl => prompt.delete_segment(),
+            KeyCode::Char('j' | 'n') if ctrl => prompt.select(1),
+            KeyCode::Char('k' | 'p') if ctrl => prompt.select(-1),
+            KeyCode::Char('l') if ctrl => prompt.complete(),
+            KeyCode::Char(_) if ctrl || alt => {}
+            KeyCode::Char(c) => prompt.insert(c.encode_utf8(&mut [0; 4])),
+            KeyCode::Backspace => prompt.backspace(),
+            KeyCode::Tab => prompt.complete(),
+            KeyCode::Enter => match prompt.dir() {
+                Some(dir) => {
+                    self.prompt = None;
+                    self.new_session_in(dir);
+                }
+                None => prompt.note = "not a directory".into(),
+            },
+            _ => {}
+        }
+    }
+
+    fn new_session_in(&mut self, dir: PathBuf) {
         let size = size_of(self.windows[MAIN].area);
         let plan = Saved::fresh(self.command.as_deref().unwrap_or_default(), dir.clone());
         let args = self
@@ -849,6 +925,15 @@ fn initial_windows(area: Rect) -> Vec<Window> {
     windows
 }
 
+/// What a tab says: the session's name, after its directory's when that is
+/// not the one vilu was started in.
+fn label(saved: &Saved, home: &Path) -> String {
+    match saved.dir.file_name() {
+        Some(dir) if saved.dir != home => format!("{}: {}", dir.to_string_lossy(), saved.name),
+        _ => saved.name.clone(),
+    }
+}
+
 fn size_of(area: Rect) -> Size {
     Size {
         cols: area.width.max(1),
@@ -920,6 +1005,76 @@ pub mod tests {
         let mut out = app.on_key(ctrl(PREFIX));
         out.extend(feed(app, keys));
         out
+    }
+
+    /// A session of `sh`, so that starting another does not depend on the
+    /// user's shell.
+    fn app_running_sh(root: std::path::PathBuf) -> App {
+        let mut app = app_in(root.clone());
+        app.command = Some(vec!["sh".into()]);
+        app.saved.get_mut(&0).unwrap().dir = root.clone();
+        app.home = root;
+        app
+    }
+
+    #[test]
+    fn s_in_the_tree_starts_a_session_in_the_directory_under_the_cursor() {
+        let root = std::fs::canonicalize(tree::tests::fixture("app-session")).unwrap();
+        let mut app = app_running_sh(root.clone());
+        prefix(&mut app, "l");
+        // Row 1 is `b/`; a file stands for the directory that holds it.
+        feed(&mut app, "js");
+        assert_eq!(app.saved[&1].dir, root.join("b"));
+        assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
+        assert_eq!(app.shell().unwrap().cwd(), Some(root.join("b")));
+        assert_eq!(tabs(&app), " 1 shell │ 2 b: sh │ +");
+
+        prefix(&mut app, "l");
+        feed(&mut app, "Gs");
+        assert_eq!(app.saved[&2].dir, root);
+        assert_eq!(tabs(&app), " 1 shell │ 2 b: sh │ 3 sh │ +");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_prompt_takes_a_path_and_starts_a_session_there() {
+        let root = std::fs::canonicalize(tree::tests::fixture("app-prompt")).unwrap();
+        let mut app = app_running_sh(root.clone());
+
+        // It starts from the current session's directory and takes every key.
+        assert!(prefix(&mut app, "C").is_empty());
+        let text = |app: &App| app.prompt.as_ref().unwrap().text.clone();
+        assert!(text(&app).ends_with("/"));
+        assert!(app.input_shell().is_none());
+        assert!(feed(&mut app, "b/x").is_empty());
+        app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(text(&app).ends_with("/b/d/"));
+
+        // The matches are moved through and stepped into without typing.
+        app.on_key(ctrl('h'));
+        assert!(text(&app).ends_with("/b/"));
+        app.on_key(ctrl('j'));
+        assert_eq!(app.prompt.as_ref().unwrap().selected, Some(0));
+        app.on_key(ctrl('l'));
+        assert!(text(&app).ends_with("/b/d/"));
+
+        // What is not a directory is refused, and the prompt stays.
+        feed(&mut app, "nowhere\n");
+        assert_eq!(app.prompt.as_ref().unwrap().note, "not a directory");
+        app.on_key(ctrl('w'));
+        feed(&mut app, "\n");
+        assert!(app.prompt.is_none());
+        assert_eq!(app.saved[&1].dir, root.join("b/d"));
+        assert_eq!(tabs(&app), " 1 shell │ 2 d: sh │ +");
+
+        // Esc gives up, back to the session.
+        prefix(&mut app, "C");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.prompt.is_none());
+        assert_eq!(app.session_terminals().len(), 2);
+        assert_eq!(feed(&mut app, "x"), b"x");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -12,7 +12,7 @@ It is inspired by [herdr](https://github.com/ogulcancelik/herdr), and adds the
 things I went looking for there and didn't find. It is also completely vibe
 coded.
 
-![A Claude Code session in vilu: asking for a change, then reading its diff and a file](assets/demo.gif)
+![Two Claude Code sessions in vilu, in two projects: asking each for a change, switching between them, and reading a diff](assets/demo.gif)
 
 ## The idea
 
@@ -50,8 +50,8 @@ cargo run -- fish     # or anything else as the session
 
 It wants a terminal with 24-bit color, and a
 [Nerd Font](https://www.nerdfonts.com) for the icons (`VILU_ICONS=0` if you
-would rather not). It was built and is used on Linux; following a session's
-directory relies on `/proc`.
+would rather not). It was built and is used on Linux, and has not
+been tried anywhere else.
 
 Tabs are remembered per directory, under `~/.local/state/vilu/`. `Ctrl-b q`
 quits, and vilu also ends when the last session does.
@@ -77,6 +77,7 @@ real `Ctrl-b` through.
 | `h` `j` `k` `l` | move to the window in that direction    |
 | `o`             | move to the next window                 |
 | `c`             | new session                             |
+| `C`             | new session in a directory you type     |
 | `n` `p`         | next, previous session                  |
 | `1`–`9`         | go to that session                      |
 | `t`             | flip the side column: changes or files  |
@@ -93,13 +94,22 @@ real `Ctrl-b` through.
 | `q`                                  | close the file or diff                      |
 | `f` `c`                              | in the side column: files, changes          |
 | `-`                                  | in the files: up to the parent folder       |
+| `s`                                  | in the files: new session in that folder    |
+
+`Ctrl-b C` asks for a directory in a box over the session, starting from the
+current session's, and lists the folders that match as you type. `Ctrl-j` and
+`Ctrl-k` pick one from the list, `Ctrl-l` steps into it and `Ctrl-h` back out.
+`Tab` completes, `Enter` starts the session in the picked folder, or else the
+typed one, and `Esc` gives up. A tab for a session somewhere other than where
+vilu was started is labelled with its folder, as in `2 api: claude`.
 
 ## Under the hood
 
 Rust, with [ratatui](https://ratatui.rs) and crossterm drawing the interface,
 [alacritty_terminal](https://crates.io/crates/alacritty_terminal) running the
-terminals inside it, and [syntect](https://crates.io/crates/syntect) coloring
-the code.
+terminals inside it, [syntect](https://crates.io/crates/syntect) coloring
+the code, and [notify](https://crates.io/crates/notify) watching the files, so
+that the changes and the tree keep up without being read over and over.
 
 ## License
 

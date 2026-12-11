@@ -18,6 +18,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
 };
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::sync::mpsc;
 
 /// Where every terminal sends its events, tagged with the terminal's id.
@@ -171,9 +172,13 @@ impl Shell {
         }
     }
 
-    /// The program's working directory. Only known on Linux, through /proc.
+    /// The program's working directory, as the system reports it.
     pub fn cwd(&self) -> Option<PathBuf> {
-        std::fs::read_link(format!("/proc/{}/cwd", self.pid?)).ok()
+        let pid = Pid::from_u32(self.pid?);
+        let wanted = ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always);
+        let mut system = System::new().ok()?;
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, wanted);
+        system.process(pid)?.cwd().map(PathBuf::from)
     }
 
     pub fn size(&self) -> Size {

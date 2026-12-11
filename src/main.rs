@@ -6,15 +6,21 @@ mod file;
 mod git;
 mod highlight;
 mod keys;
+mod prompt;
 mod sessions;
 mod shell;
 mod state;
 mod theme;
 mod tree;
 mod ui;
+mod watch;
 mod window;
 
-use std::{io, path::Path, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use crossterm::{
     cursor::SetCursorStyle,
@@ -29,6 +35,7 @@ use app::{App, Mode};
 use diff::Diff;
 use shell::Shell;
 use tree::Tree;
+use watch::{Change, Watch};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
@@ -61,13 +68,21 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     // is otherwise free to show a different one.
     let mut shell_cwd = app.shell().and_then(Shell::cwd);
 
-    // Shell output may mean files changed; the tree is rescanned on the next tick.
-    let mut tree_stale = false;
+    // The files are watched where they can be, and the tree and git are
+    // read again when they change. `watched` is the directory last tried.
+    let (fs_changes, mut fs_news) = tokio::sync::mpsc::unbounded_channel();
+    let mut watch: Option<Watch> = None;
+    let mut watched: Option<PathBuf> = None;
+    // What may be out of date, to read again on the next tick; `soon` once
+    // that tick has been brought forward, and `rewatch` when there are new
+    // directories to watch.
+    let (mut tree_stale, mut git_stale) = (false, false);
+    let (mut soon, mut rewatch) = (false, false);
     let mut tick = interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut shown_mode = None;
     // Git is asked off to the side, as it can be slow in a large repository:
-    // when something may have changed, and every few ticks regardless.
+    // when something may have changed, and every so often regardless.
     let (git_results, mut git_news) = tokio::sync::mpsc::unbounded_channel();
     let (mut git_busy, mut git_age) = (false, 4);
 
@@ -93,7 +108,9 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                     }
                 }
                 Some(Ok(Event::Paste(text))) => {
-                    if let Some(shell) = app.input_shell() {
+                    if let Some(prompt) = &mut app.prompt {
+                        prompt.insert(text.lines().next().unwrap_or_default().trim());
+                    } else if let Some(shell) = app.input_shell() {
                         shell.paste(&text);
                     }
                 }
@@ -102,11 +119,19 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 None => break,
             },
             _ = tick.tick() => {
+                soon = false;
+                if std::mem::take(&mut rewatch) {
+                    watch = watched.as_deref().and_then(|root| Watch::new(root, fs_changes.clone()));
+                }
                 let cwd = app.shell().and_then(Shell::cwd);
                 git_age += 1;
-                let wanted = tree_stale || cwd != shell_cwd || git_age >= 4 || app.diff_is_plain();
+                // With a watch this is only in case something was missed.
+                if git_age >= if watch.is_some() { 40 } else { 4 } {
+                    (tree_stale, git_stale) = (true, true);
+                }
+                let wanted = git_stale || cwd != shell_cwd || app.diff_is_plain();
                 if !git_busy && wanted {
-                    (git_busy, git_age) = (true, 0);
+                    (git_busy, git_age, git_stale) = (true, 0, false);
                     let (dir, results) = (cwd.clone(), git_results.clone());
                     // A diff on screen is read again too, to follow the file.
                     let shown = app.diff_shown();
@@ -119,7 +144,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                             let changed = diff::stamp(&lines) != stamp;
                             changed.then(|| Diff::highlighted(file, lines))
                         });
-                        let _ = results.send((git, diff));
+                        let _ = results.send((dir, git, diff));
                     });
                 }
                 if let Some(tree) = app.tree_mut() {
@@ -139,15 +164,37 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 app.expire_prefix(std::time::Instant::now());
                 persist(&mut app, state_file.as_deref(), &mut saved);
             }
-            Some((git, diff)) = git_news.recv() => {
+            Some((dir, git, diff)) = git_news.recv() => {
                 git_busy = false;
+                // The whole repository is watched, or outside one, the
+                // directory the session is in.
+                let root = git.as_ref().map(|git| git.root.clone()).or(dir);
+                if root != watched {
+                    watch = root.as_deref().and_then(|root| Watch::new(root, fs_changes.clone()));
+                    watched = root;
+                }
                 app.set_status(git);
                 if let Some(diff) = diff {
                     app.set_diff(diff);
                 }
             }
+            Some(change) = fs_news.recv() => {
+                (tree_stale, git_stale) = (true, true);
+                rewatch |= change == Change::Directories;
+                // Changes come in bursts; the tick that reads them follows
+                // the first by a moment.
+                if !std::mem::replace(&mut soon, true) {
+                    tick.reset_after(Duration::from_millis(50));
+                }
+            }
             event = term_events.recv() => {
-                tree_stale = true;
+                // Where the files are not watched, output from a session is
+                // the hint that they may have changed.
+                let tree_watched = watch.as_ref().is_some_and(|watch| {
+                    app.tree_mut().is_some_and(|tree| watch.covers(&tree.root))
+                });
+                tree_stale |= !tree_watched;
+                git_stale |= watch.is_none();
                 // Handle everything queued before redrawing once.
                 let mut event = event;
                 while let Some((id, term_event)) = event {

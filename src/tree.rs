@@ -133,12 +133,7 @@ impl Tree {
 
     /// The root path, with the home directory shortened to `~`.
     fn root_text(&self) -> String {
-        let home = std::env::var_os("HOME").unwrap_or_default();
-        match self.root.strip_prefix(&home) {
-            Ok(rest) if !home.is_empty() && rest.as_os_str().is_empty() => "~".to_string(),
-            Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
-            _ => self.root.display().to_string(),
-        }
+        crate::prompt::shorten(&self.root)
     }
 
     /// Paint buffer rows `top..` into `area`.

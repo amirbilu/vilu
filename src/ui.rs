@@ -3,13 +3,14 @@ use ratatui::{
     layout::{Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Clear, Paragraph},
+    widgets::{Block, Clear, Padding, Paragraph},
 };
 
 use crate::{
     app::{App, PREFIX},
     buffer::Kind,
-    theme::{ACTIVE_TAB, BAR, DIVIDER},
+    prompt::Prompt,
+    theme::{ACTIVE_TAB, BAR, DELETED, DIVIDER, INACTIVE_TAB},
     window::Place,
 };
 
@@ -61,9 +62,94 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .set_stringn(bottom.x, bottom.y, hint, bottom.width as usize, mark);
     }
 
-    if let Some(position) = cursor(app) {
+    // The prompt takes the cursor while it is open.
+    let position = match &app.prompt {
+        Some(prompt) => Some(draw_prompt(frame, app, prompt)),
+        None => cursor(app),
+    };
+    if let Some(position) = position {
         frame.set_cursor_position(position);
     }
+}
+
+/// Draw the prompt as a box floating over the main window: the path, and
+/// under it the directories it could go on to. Returns where its cursor
+/// is: after the path.
+fn draw_prompt(frame: &mut Frame, app: &App, prompt: &Prompt) -> Position {
+    let main = app
+        .windows
+        .iter()
+        .find(|window| window.place == Place::Main);
+    let area = main.map_or(frame.area(), |window| window.area);
+    let width = area.width.min(64.max(area.width / 2));
+    let height = area.height.min(12);
+    let outer = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 3,
+        width,
+        height,
+    );
+    let block = Block::bordered()
+        .border_style(Style::new().fg(ACTIVE_TAB))
+        .title(" New session ")
+        .title_bottom(
+            Line::styled(" ^j ^k pick  ^l into  ^h out ", Style::new().fg(DIVIDER)).right_aligned(),
+        )
+        .padding(Padding::horizontal(1));
+    // A window too small for a frame gives the path all of it.
+    let inner = if height >= 3 && width >= 8 {
+        block.inner(outer)
+    } else {
+        outer
+    };
+    frame.render_widget(Clear, outer);
+    if inner != outer {
+        frame.render_widget(block, outer);
+    }
+    let room = inner.width as usize;
+
+    // A path too long for the box shows its end, where the typing is.
+    let mut text = prompt.text.as_str();
+    while Line::from(text).width() >= room
+        && let Some(first) = text.chars().next()
+    {
+        text = &text[first.len_utf8()..];
+    }
+    let buffer = frame.buffer_mut();
+    buffer.set_stringn(inner.x, inner.y, text, room, Style::new());
+
+    let rows = inner.height.saturating_sub(1) as usize;
+    let quiet = Style::new().fg(DIVIDER);
+    let total = prompt.matches.len();
+    // When they do not all fit, the last row says how many more there are,
+    // and the list moves to keep the picked one in sight.
+    let fit = if total > rows { rows.max(2) - 1 } else { rows };
+    let first = prompt.selected.map_or(0, |at| (at + 1).saturating_sub(fit));
+    let mut lines: Vec<(String, Style)> = if !prompt.note.is_empty() {
+        vec![(prompt.note.clone(), Style::new().fg(DELETED))]
+    } else if total == 0 {
+        vec![("no folders here".into(), quiet)]
+    } else {
+        let shown = prompt.matches.iter().enumerate().skip(first).take(fit);
+        let line = |(at, name): (usize, &String)| {
+            let style = match prompt.selected == Some(at) {
+                true => Style::new().fg(BAR).bg(ACTIVE_TAB),
+                false => Style::new().fg(INACTIVE_TAB),
+            };
+            (format!("{name}/"), style)
+        };
+        shown.map(line).collect()
+    };
+    let more = total.saturating_sub(first + fit);
+    if more > 0 && prompt.note.is_empty() && rows > 1 {
+        lines.push((format!("… {more} more"), quiet));
+    }
+    for (line, (text, style)) in lines.into_iter().take(rows).enumerate() {
+        let y = inner.y + 1 + line as u16;
+        // The picked row is filled across the box.
+        buffer.set_stringn(inner.x, y, format!("{text:<room$}"), room, style);
+    }
+    Position::new(inner.x + Line::from(text).width() as u16, inner.y)
 }
 
 /// Where the focused window's cursor is on screen, if it is in view.
@@ -194,5 +280,44 @@ mod tests {
 
         app.message = "Cannot open x".into();
         assert_eq!(bottom(&app), "Cannot open x");
+    }
+
+    #[test]
+    fn the_prompt_floats_over_the_main_window_with_the_matches_under_the_path() {
+        let mut app = app(OUTPUT);
+        keys(&mut app, "^C");
+        app.prompt.as_mut().unwrap().matches = vec!["api".into(), "app".into()];
+        let (shell, tree, tabs, mut terminal) = render(&app);
+        assert_eq!(tabs, " 1 shell │ +");
+        assert_eq!(tree[0], " /srv/project");
+        assert_eq!(
+            shell,
+            [
+                format!("┌ New session {}┐", "─".repeat(33)),
+                format!("│ /srv/project/{}│", " ".repeat(32)),
+                format!("│ api/{}│", " ".repeat(41)),
+                format!("└{}{}┘", "─".repeat(17), " ^j ^k pick  ^l into  ^h out "),
+            ]
+        );
+        terminal.backend_mut().assert_cursor_position((15, 2));
+
+        // The picked match is filled in, and kept in sight.
+        let prompt = app.prompt.as_mut().unwrap();
+        prompt.matches = vec!["api".into(), "app".into()];
+        prompt.selected = Some(1);
+        let (shell, _, _, terminal) = render(&app);
+        assert!(shell[2].starts_with("│ app/"));
+        assert_eq!(terminal.backend().buffer()[(20, 3)].bg, ACTIVE_TAB);
+
+        // Why Enter was refused takes the place of the matches.
+        app.prompt.as_mut().unwrap().note = "not a directory".into();
+        assert!(render(&app).0[2].starts_with("│ not a directory"));
+
+        // The end of a long path stays in view.
+        keys(&mut app, &"x".repeat(80));
+        let (shell, _, _, mut terminal) = render(&app);
+        assert_eq!(shell[1], format!("│ {}  │", "x".repeat(43)));
+        assert!(shell[2].starts_with("│ no folders here"));
+        terminal.backend_mut().assert_cursor_position((45, 2));
     }
 }
