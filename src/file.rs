@@ -6,13 +6,9 @@ use std::{
     time::SystemTime,
 };
 
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Color, Style},
-};
+use ratatui::{buffer::Buffer, layout::Rect};
 
-use crate::highlight::{Colored, highlight};
+use crate::highlight::{Colored, highlight, paint};
 
 /// Longer files are shown without colors, which would take too long.
 const MAX_COLORED_LINES: usize = 5000;
@@ -65,13 +61,9 @@ impl File {
     /// Paint buffer rows `top..` into `area`.
     pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
         for (y, row) in (0..area.height).zip(top..self.lines.len()) {
-            let plain = [(Color::Reset, self.lines[row].clone())];
             let colors = self.colors.as_ref().and_then(|colors| colors.get(row));
-            let mut x = area.x;
-            for (color, piece) in colors.map_or(&plain[..], Vec::as_slice) {
-                let room = area.right().saturating_sub(x) as usize;
-                (x, _) = buf.set_stringn(x, area.y + y, piece, room, Style::new().fg(*color));
-            }
+            let at = (area.x, area.y + y);
+            paint(buf, at, area.right(), &self.lines[row], colors);
         }
     }
 }

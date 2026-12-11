@@ -1,11 +1,6 @@
 //! The running sessions as a row of tabs, ending in one that starts a new session.
 
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Modifier, Style},
-    text::Line,
-};
+use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line};
 
 use crate::theme::{ACTIVE_TAB, BAR, DIVIDER, INACTIVE_TAB, NEW_TAB};
 
@@ -94,9 +89,10 @@ impl Sessions {
     /// either end.
     pub fn step(&self, col: usize, forward: bool) -> usize {
         let cursors = self.slots().into_iter().map(|slot| slot.cursor());
-        let target = match forward {
-            true => cursors.filter(|&cursor| cursor > col).min(),
-            false => cursors.filter(|&cursor| cursor < col).max(),
+        let target = if forward {
+            cursors.filter(|&cursor| cursor > col).min()
+        } else {
+            cursors.filter(|&cursor| cursor < col).max()
         };
         target.unwrap_or(col)
     }
@@ -121,15 +117,9 @@ impl Sessions {
                 break;
             }
             let style = match self.rows.get(i) {
-                Some(row) if row.current => Style::new()
-                    .fg(BAR)
-                    .bg(ACTIVE_TAB)
-                    .add_modifier(Modifier::BOLD),
+                Some(row) if row.current => Style::new().fg(BAR).bg(ACTIVE_TAB).bold(),
                 Some(_) => Style::new().fg(INACTIVE_TAB).bg(BAR),
-                None => Style::new()
-                    .fg(NEW_TAB)
-                    .bg(BAR)
-                    .add_modifier(Modifier::BOLD),
+                None => Style::new().fg(NEW_TAB).bg(BAR).bold(),
             };
             let x = area.x + slot.start as u16;
             buf.set_stringn(x, area.y, &slot.text, width - slot.start, style);

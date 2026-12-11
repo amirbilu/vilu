@@ -9,12 +9,12 @@ pub const ACTIVE_TAB: Color = Color::Indexed(110);
 /// Lines between tabs and between windows.
 pub const DIVIDER: Color = Color::Indexed(240);
 pub const NEW_TAB: Color = Color::Indexed(114);
-/// Added and deleted files in the list of changes.
+/// Added, deleted, untracked and modified files in the list of changes;
+/// CHANGES also colours the count.
 pub const ADDED: Color = Color::Indexed(114);
 pub const DELETED: Color = Color::Indexed(167);
 pub const UNTRACKED: Color = Color::Indexed(110);
+pub const CHANGES: Color = Color::Indexed(179);
 /// Behind a line the original had and one the file has now, side by side.
 pub const REMOVED_LINE: Color = Color::Indexed(52);
 pub const ADDED_LINE: Color = Color::Indexed(22);
-/// Modified files there, and the count of them.
-pub const CHANGES: Color = Color::Indexed(179);

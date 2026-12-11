@@ -2,7 +2,10 @@
 
 use std::{path::Path, sync::LazyLock};
 
-use ratatui::style::Color;
+use ratatui::{
+    buffer::Buffer,
+    style::{Color, Style},
+};
 use syntect::{
     easy::HighlightLines,
     highlighting::{Theme, ThemeSet},
@@ -48,6 +51,21 @@ pub fn highlight(path: &str, lines: &[&str]) -> Option<Vec<Colored>> {
         colored.push(line.filter(|(_, text)| !text.is_empty()).collect());
     }
     Some(colored)
+}
+
+/// Paint a line from `x` up to `end`: in its colors, or plain without them.
+pub fn paint(
+    buf: &mut Buffer,
+    (mut x, y): (u16, u16),
+    end: u16,
+    text: &str,
+    colors: Option<&Colored>,
+) {
+    let plain = [(Color::Reset, text.to_string())];
+    for (color, piece) in colors.map_or(&plain[..], Vec::as_slice) {
+        let room = end.saturating_sub(x) as usize;
+        (x, _) = buf.set_stringn(x, y, piece, room, Style::new().fg(*color));
+    }
 }
 
 #[cfg(test)]

@@ -14,9 +14,9 @@ pub fn encode(key: KeyEvent, app_cursor: bool) -> Vec<u8> {
     // xterm modifier parameter: 1 + shift(1) + alt(2) + ctrl(4).
     let param = 1 + mods.contains(KeyModifiers::SHIFT) as u8 + 2 * alt as u8 + 4 * ctrl as u8;
 
-    let mut out = Vec::new();
     match key.code {
         KeyCode::Char(c) => {
+            let mut out = Vec::new();
             if alt {
                 out.push(0x1b);
             }
@@ -24,37 +24,30 @@ pub fn encode(key: KeyEvent, app_cursor: bool) -> Vec<u8> {
                 Some(byte) => out.push(byte),
                 None => out.extend(c.encode_utf8(&mut [0; 4]).as_bytes()),
             }
+            out
         }
-        KeyCode::Enter => out.extend(prefixed(alt, b'\r')),
-        KeyCode::Tab => out.extend(prefixed(alt, b'\t')),
-        KeyCode::BackTab => out.extend(b"\x1b[Z"),
-        KeyCode::Esc => out.extend(prefixed(alt, 0x1b)),
-        KeyCode::Backspace => out.extend(prefixed(alt, if ctrl { 0x08 } else { 0x7f })),
-        KeyCode::Up => out.extend(cursor_key(b'A', param, app_cursor)),
-        KeyCode::Down => out.extend(cursor_key(b'B', param, app_cursor)),
-        KeyCode::Right => out.extend(cursor_key(b'C', param, app_cursor)),
-        KeyCode::Left => out.extend(cursor_key(b'D', param, app_cursor)),
-        KeyCode::Home => out.extend(cursor_key(b'H', param, app_cursor)),
-        KeyCode::End => out.extend(cursor_key(b'F', param, app_cursor)),
-        KeyCode::Insert => out.extend(tilde_key(2, param)),
-        KeyCode::Delete => out.extend(tilde_key(3, param)),
-        KeyCode::PageUp => out.extend(tilde_key(5, param)),
-        KeyCode::PageDown => out.extend(tilde_key(6, param)),
-        KeyCode::F(n @ 1..=4) => {
-            let letter = b"PQRS"[n as usize - 1];
-            if param == 1 {
-                out.extend([0x1b, b'O', letter]);
-            } else {
-                out.extend(format!("\x1b[1;{param}{}", letter as char).bytes());
-            }
-        }
+        KeyCode::Enter => prefixed(alt, b'\r'),
+        KeyCode::Tab => prefixed(alt, b'\t'),
+        KeyCode::BackTab => b"\x1b[Z".to_vec(),
+        KeyCode::Esc => prefixed(alt, 0x1b),
+        KeyCode::Backspace => prefixed(alt, if ctrl { 0x08 } else { 0x7f }),
+        KeyCode::Up => cursor_key(b'A', param, app_cursor),
+        KeyCode::Down => cursor_key(b'B', param, app_cursor),
+        KeyCode::Right => cursor_key(b'C', param, app_cursor),
+        KeyCode::Left => cursor_key(b'D', param, app_cursor),
+        KeyCode::Home => cursor_key(b'H', param, app_cursor),
+        KeyCode::End => cursor_key(b'F', param, app_cursor),
+        KeyCode::Insert => tilde_key(2, param),
+        KeyCode::Delete => tilde_key(3, param),
+        KeyCode::PageUp => tilde_key(5, param),
+        KeyCode::PageDown => tilde_key(6, param),
+        // F1-F4 are sent like cursor keys in application mode.
+        KeyCode::F(n @ 1..=4) => cursor_key(b"PQRS"[n as usize - 1], param, true),
         KeyCode::F(n @ 5..=12) => {
-            let code = [15, 17, 18, 19, 20, 21, 23, 24][n as usize - 5];
-            out.extend(tilde_key(code, param));
+            tilde_key([15, 17, 18, 19, 20, 21, 23, 24][n as usize - 5], param)
         }
-        _ => {}
+        _ => Vec::new(),
     }
-    out
 }
 
 fn control_byte(c: char) -> Option<u8> {
@@ -126,5 +119,7 @@ mod tests {
         assert_eq!(enc(KeyCode::Right, KeyModifiers::CONTROL), b"\x1b[1;5C");
         assert_eq!(enc(KeyCode::Delete, KeyModifiers::NONE), b"\x1b[3~");
         assert_eq!(enc(KeyCode::F(5), KeyModifiers::NONE), b"\x1b[15~");
+        assert_eq!(enc(KeyCode::F(1), KeyModifiers::NONE), b"\x1bOP");
+        assert_eq!(enc(KeyCode::F(2), KeyModifiers::SHIFT), b"\x1b[1;2Q");
     }
 }

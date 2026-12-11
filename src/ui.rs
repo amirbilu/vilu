@@ -16,27 +16,21 @@ use crate::{
 pub fn draw(frame: &mut Frame, app: &App) {
     for window in app.windows.iter().filter(|window| window.is_visible()) {
         let (area, outer) = (window.area, window.outer);
-        // The side column is shaded like the tab bar, with a thin line down
-        // the blank column on its left.
-        if window.place == Place::Side && outer.x > 0 {
+        if window.place == Place::Side {
+            // The side column is shaded like the tab bar, with a thin line
+            // down the blank column on its left.
             let column = Rect::new(outer.x - 1, outer.y, outer.width + 1, outer.height);
             frame.buffer_mut().set_style(column, Style::new().bg(BAR));
             for y in outer.top()..outer.bottom() {
                 let style = Style::new().fg(DIVIDER);
                 frame.buffer_mut().set_string(outer.x - 1, y, "│", style);
             }
-        }
-        // Under the side column's list, after a blank row, is the key that
-        // shows its other face; a list that fills the column leaves it the
-        // bottom row.
-        let other = match app.buffers[window.buffer].kind {
-            Kind::Changes(_) => Some(("f", " files")),
-            Kind::Tree(_) => Some(("c", " changes")),
-            _ => None,
-        };
-        if let (Place::Side, Some((key, name))) = (window.place, other)
-            && area.bottom() < outer.bottom()
-        {
+            // Under the list, after a blank row, the key that shows the other
+            // view; a list that fills the column leaves it the bottom row.
+            let (key, name) = match app.buffers[window.buffer].kind {
+                Kind::Changes(_) => ("f", " files"),
+                _ => ("c", " changes"),
+            };
             let hint = Line::from(vec![
                 Span::styled(key, Style::new().fg(ACTIVE_TAB)),
                 Span::styled(name, Style::new().fg(DIVIDER)),
@@ -83,13 +77,10 @@ fn cursor(app: &App) -> Option<Position> {
         }
         None => (window.row, window.col),
     };
-    let position = Position::new(
-        window.area.x.checked_add(u16::try_from(col).ok()?)?,
-        window
-            .area
-            .y
-            .checked_add(u16::try_from(row.checked_sub(window.top)?).ok()?)?,
-    );
+    let line = row.checked_sub(window.top)?;
+    let x = window.area.x.checked_add(u16::try_from(col).ok()?)?;
+    let y = window.area.y.checked_add(u16::try_from(line).ok()?)?;
+    let position = Position::new(x, y);
     window.area.contains(position).then_some(position)
 }
 
@@ -105,7 +96,7 @@ mod tests {
     fn keys(app: &mut App, keys: &str) {
         for c in keys.chars() {
             let (code, mods) = match c {
-                '^' => (KeyCode::Char(crate::app::PREFIX), KeyModifiers::CONTROL),
+                '^' => (KeyCode::Char(PREFIX), KeyModifiers::CONTROL),
                 '\n' => (KeyCode::Enter, KeyModifiers::NONE),
                 c => (KeyCode::Char(c), KeyModifiers::NONE),
             };
@@ -143,11 +134,11 @@ mod tests {
             [" /srv/project", " src/", "   main.rs", " Cargo.toml"]
         );
         terminal.backend_mut().assert_cursor_position((2, 3));
-        // A divider runs down the column between the main window and the tree.
         let buffer = terminal.backend().buffer();
         // Under the tree, the key that shows the changes in its place.
         let hint: String = (49..80).map(|x| buffer[(x, 4)].symbol()).collect();
         assert_eq!(hint.trim_end(), " c changes");
+        // A divider runs down the column between the main window and the tree.
         for y in 0..5 {
             assert_eq!(buffer[(48, y)].bg, BAR);
             assert_eq!(buffer[(79, y)].bg, BAR);

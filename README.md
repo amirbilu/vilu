@@ -12,14 +12,7 @@ It is inspired by [herdr](https://github.com/ogulcancelik/herdr), and adds the
 things I went looking for there and didn't find. It is also completely vibe
 coded.
 
-```
- 1 ✳ fix the parser │ 2 ✳ Claude Code │ +        │ vilu   master    3 changes
-                                                  │ M  app.rs  src/
-  (the agent)                                     │ M  ui.rs  src/
-                                                  │ ?  README.md
-                                                  │
-                                                  │ f files
-```
+![A Claude Code session in vilu: asking for a change, then reading its diff and a file](assets/demo.gif)
 
 ## The idea
 
@@ -60,34 +53,46 @@ It wants a terminal with 24-bit color, and a
 would rather not). It was built and is used on Linux; following a session's
 directory relies on `/proc`.
 
-Tabs are remembered per directory, under `~/.local/state/vilu/`. vilu ends
-when the last session does.
+Tabs are remembered per directory, under `~/.local/state/vilu/`. `Ctrl-b q`
+quits, and vilu also ends when the last session does.
 
 ## Keys
 
-`Ctrl-b` is the prefix, as in tmux. A small `^b` shows while it waits for the
-next key; press it twice to send a real `Ctrl-b` through to the session.
+Where you are decides what your keys do.
 
-| After `Ctrl-b`  |                                              |
-| --------------- | -------------------------------------------- |
-| `h` `j` `k` `l` | move to the window in that direction         |
-| `o`             | move to the next window                      |
-| `c`             | new session                                  |
-| `n` `p`         | next, previous session                       |
-| `1`–`9`         | go to that session                           |
-| `t`             | flip the side column: changes or files       |
-| `[` or `Esc`    | Normal mode: scroll back through the session |
+- **In a session,** every key goes to the agent, as in any terminal.
+- **Everywhere else** (the side column, an open diff or file, the tab row)
+  keys move you around, as in vim. Go there with `Ctrl-b l`, come back with
+  `Ctrl-b h`.
+- **To scroll back** through what a session printed, press `Ctrl-b [`. The
+  cursor becomes a steady block and the same vim keys work. `i` returns you
+  to typing.
 
-| In Normal mode             |                                             |
-| -------------------------- | ------------------------------------------- |
-| `h` `j` `k` `l` `0` `$`    | move                                        |
-| `gg` `G` `Ctrl-d` `Ctrl-u` | top, bottom, half a page down and up        |
-| `Ctrl-w` then `h j k l w`  | move between windows                        |
-| `i` or `a`                 | back to typing in the session               |
-| `Enter` or `o`             | open the file, diff or tab under the cursor |
-| `q`                        | close the file or diff                      |
-| `f` `c`                    | in the side column: files, changes          |
-| `-`                        | in the files: up to the parent folder       |
+`Ctrl-b` is the prefix, as in tmux: it means the next key is for vilu, not
+for the session. A small `^b` shows while it waits; press it twice to send a
+real `Ctrl-b` through.
+
+| After `Ctrl-b`  |                                         |
+| --------------- | --------------------------------------- |
+| `h` `j` `k` `l` | move to the window in that direction    |
+| `o`             | move to the next window                 |
+| `c`             | new session                             |
+| `n` `p`         | next, previous session                  |
+| `1`–`9`         | go to that session                      |
+| `t`             | flip the side column: changes or files  |
+| `[` or `Esc`    | scroll back through the session         |
+| `q`             | quit vilu; the tabs come back next time |
+
+| Outside a session, or scrolling back |                                             |
+| ------------------------------------ | ------------------------------------------- |
+| `h` `j` `k` `l` `0` `$`              | move                                        |
+| `gg` `G` `Ctrl-d` `Ctrl-u`           | top, bottom, half a page down and up        |
+| `Ctrl-w` then `h j k l w`            | move between windows                        |
+| `i` or `a`                           | back to typing in the session               |
+| `Enter` or `o`                       | open the file, diff or tab under the cursor |
+| `q`                                  | close the file or diff                      |
+| `f` `c`                              | in the side column: files, changes          |
+| `-`                                  | in the files: up to the parent folder       |
 
 ## Under the hood
 

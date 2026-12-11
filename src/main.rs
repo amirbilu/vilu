@@ -22,7 +22,7 @@ use crossterm::{
     execute,
 };
 use futures_util::StreamExt;
-use ratatui::{DefaultTerminal, layout::Rect};
+use ratatui::DefaultTerminal;
 use tokio::time::{MissedTickBehavior, interval};
 
 use app::{App, Mode};
@@ -55,7 +55,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
         .ok()
         .and_then(|dir| state::file(&dir));
     let mut saved = state_file.as_deref().and_then(state::load);
-    let (mut app, mut term_events) = App::new(screen(terminal)?, &command, saved.clone())?;
+    let (mut app, mut term_events) = App::new(terminal.size()?.into(), &command, saved.clone())?;
     let mut events = EventStream::new();
     // The tree follows the current session when its directory changes, but
     // is otherwise free to show a different one.
@@ -69,10 +69,10 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     // Git is asked off to the side, as it can be slow in a large repository:
     // when something may have changed, and every few ticks regardless.
     let (git_results, mut git_news) = tokio::sync::mpsc::unbounded_channel();
-    let (mut git_busy, mut git_age) = (false, usize::MAX);
+    let (mut git_busy, mut git_age) = (false, 4);
 
     while !app.should_quit {
-        app.set_area(screen(terminal)?);
+        app.set_area(terminal.size()?.into());
         // The cursor's shape is the only sign of the mode: a block outside Terminal mode.
         if shown_mode != Some(app.mode()) {
             shown_mode = Some(app.mode());
@@ -103,7 +103,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             },
             _ = tick.tick() => {
                 let cwd = app.shell().and_then(Shell::cwd);
-                git_age = git_age.saturating_add(1);
+                git_age += 1;
                 let wanted = tree_stale || cwd != shell_cwd || git_age >= 4 || app.diff_is_plain();
                 if !git_busy && wanted {
                     (git_busy, git_age) = (true, 0);
@@ -123,9 +123,11 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                     });
                 }
                 if let Some(tree) = app.tree_mut() {
-                    if cwd.is_some() && cwd != shell_cwd {
-                        if cwd.as_ref() != Some(&tree.root) {
-                            *tree = Tree::new(cwd.clone().unwrap_or_default());
+                    if let Some(dir) = &cwd
+                        && cwd != shell_cwd
+                    {
+                        if *dir != tree.root {
+                            *tree = Tree::new(dir.clone());
                         }
                         shell_cwd = cwd;
                     } else if tree_stale {
@@ -171,9 +173,4 @@ fn persist(app: &mut App, file: Option<&Path>, saved: &mut Option<state::State>)
         state::save(file, state);
         *saved = Some(state.clone());
     }
-}
-
-fn screen(terminal: &DefaultTerminal) -> io::Result<Rect> {
-    let size = terminal.size()?;
-    Ok(Rect::new(0, 0, size.width, size.height))
 }

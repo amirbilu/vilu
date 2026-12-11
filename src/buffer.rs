@@ -3,21 +3,20 @@
 
 use ratatui::layout::Rect;
 
-use crate::{file::File, sessions::Sessions, shell::Shell, tree::Tree};
+use crate::{
+    changes::Changes, diff::Diff, file::File, sessions::Sessions, shell::Shell, tree::Tree,
+};
 
 pub enum Kind {
     Terminal(Shell),
     Tree(Tree),
     File(File),
     Sessions(Sessions),
-    Changes(crate::changes::Changes),
-    Diff(crate::diff::Diff),
+    Changes(Changes),
+    Diff(Diff),
 }
 
 pub struct Buffer {
-    pub name: String,
-    /// A terminal running the command the app was started for.
-    pub session: bool,
     pub kind: Kind,
 }
 

@@ -6,12 +6,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
 };
 
 use crate::{
     git::Change,
-    highlight::{Colored, highlight},
+    highlight::{Colored, highlight, paint},
     theme::{ADDED_LINE, BAR, DIVIDER, REMOVED_LINE},
 };
 
@@ -65,27 +65,16 @@ impl Diff {
     pub fn highlighted(file: Change, lines: Vec<String>) -> Diff {
         let mut diff = Diff::new(file, lines.clone());
         diff.stamp = stamp(&lines);
-        let side = |pick: fn(&Row) -> Option<&str>| -> Vec<Option<Colored>> {
-            let texts: Vec<&str> = diff.rows.iter().filter_map(pick).collect();
+        let side = |right_side: bool| -> Vec<Option<Colored>> {
+            let rows = diff.rows.iter();
+            let texts: Vec<&str> = rows.filter_map(|row| text(row, right_side)).collect();
             let mut colored = highlight(&diff.file.path, &texts).map(Vec::into_iter);
             let mut next = || colored.as_mut()?.next();
             let rows = diff.rows.iter();
-            rows.map(|row| pick(row).and_then(|_| next())).collect()
+            rows.map(|row| text(row, right_side).and_then(|_| next()))
+                .collect()
         };
-        let left = side(|row| match row {
-            Row::Lines {
-                left: Some((_, text)),
-                ..
-            } => Some(text),
-            _ => None,
-        });
-        let right = side(|row| match row {
-            Row::Lines {
-                right: Some((_, text)),
-                ..
-            } => Some(text),
-            _ => None,
-        });
+        let (left, right) = (side(false), side(true));
         diff.colors = left.into_iter().zip(right).map(|(l, r)| [l, r]).collect();
         diff
     }
@@ -160,18 +149,21 @@ impl Diff {
                 let width = gutter.min(half) as usize;
                 let number = format!("{number:>w$} ", w = width.saturating_sub(1));
                 buf.set_stringn(x, y, number, width, Style::new().fg(DIVIDER));
-                let end = x + half;
                 let colors = self.colors.get(row - 1);
                 let colors = colors.and_then(|sides| sides[which].as_ref());
-                let plain = [(Color::Reset, text.clone())];
-                let mut x = x + gutter;
-                for (color, piece) in colors.map_or(&plain[..], Vec::as_slice) {
-                    let room = end.saturating_sub(x) as usize;
-                    (x, _) = buf.set_stringn(x, y, piece, room, Style::new().fg(*color));
-                }
+                paint(buf, (x + gutter, y), x + half, text, colors);
             }
         }
     }
+}
+
+/// The text a row has on one side, if it has a line there.
+fn text(row: &Row, right_side: bool) -> Option<&str> {
+    let Row::Lines { left, right, .. } = row else {
+        return None;
+    };
+    let side = if right_side { right } else { left };
+    side.as_ref().map(|(_, text)| text.as_str())
 }
 
 /// Line up the lines of a unified diff: a run of removed lines sits beside
@@ -180,18 +172,17 @@ fn pair(lines: &[String]) -> Vec<Row> {
     // Tabs are widened so that a column of text is a column on screen.
     let widen = |text: &str| text.replace('\t', "    ");
     let (mut old, mut new) = (1, 1);
-    let (mut removed, mut added): (Vec<Side>, Vec<Side>) = (Vec::new(), Vec::new());
+    // The numbered lines of a change, waiting to be put side by side.
+    type Run = Vec<(usize, String)>;
+    let (mut removed, mut added): (Run, Run) = (Vec::new(), Vec::new());
     let mut rows = Vec::new();
-    let flush = |rows: &mut Vec<Row>, removed: &mut Vec<Side>, added: &mut Vec<Side>| {
+    let flush = |rows: &mut Vec<Row>, removed: &mut Run, added: &mut Run| {
+        let rows_needed = removed.len().max(added.len());
         let (mut left, mut right) = (removed.drain(..), added.drain(..));
-        loop {
-            let row = match (left.next(), right.next()) {
-                (None, None) => break,
-                (left, right) => (left.flatten(), right.flatten()),
-            };
+        for _ in 0..rows_needed {
             rows.push(Row::Lines {
-                left: row.0,
-                right: row.1,
+                left: left.next(),
+                right: right.next(),
                 changed: true,
             });
         }
@@ -205,50 +196,33 @@ fn pair(lines: &[String]) -> Vec<Row> {
                 if !added.is_empty() {
                     flush(&mut rows, &mut removed, &mut added);
                 }
-                removed.push(Some((old, widen(rest))));
+                removed.push((old, widen(rest)));
                 old += 1;
             }
             Some('+') => {
-                added.push(Some((new, widen(rest))));
+                added.push((new, widen(rest)));
                 new += 1;
             }
-            // "\ No newline at end of file" is not a line of the file.
-            Some('\\') => {}
-            start => {
+            // Not lines of the file. The diff covers the whole file, so
+            // numbering starts at 1 whatever the hunk header says.
+            Some('\\') | Some('@') => {}
+            Some(' ') | None => {
                 flush(&mut rows, &mut removed, &mut added);
-                match start {
-                    Some('@') => {
-                        if let Some((from, to)) = hunk_start(line) {
-                            (old, new) = (from, to);
-                        }
-                    }
-                    Some(' ') | None => {
-                        rows.push(Row::Lines {
-                            left: Some((old, widen(rest))),
-                            right: Some((new, widen(rest))),
-                            changed: false,
-                        });
-                        (old, new) = (old + 1, new + 1);
-                    }
-                    Some(_) => rows.push(Row::Note(line.clone())),
-                }
+                rows.push(Row::Lines {
+                    left: Some((old, widen(rest))),
+                    right: Some((new, widen(rest))),
+                    changed: false,
+                });
+                (old, new) = (old + 1, new + 1);
+            }
+            Some(_) => {
+                flush(&mut rows, &mut removed, &mut added);
+                rows.push(Row::Note(line.clone()));
             }
         }
     }
     flush(&mut rows, &mut removed, &mut added);
     rows
-}
-
-/// The first line numbers in `@@ -12,5 +14,6 @@`: 12 and 14. A side with no
-/// lines is given as line 0, and its numbering starts at 1 all the same.
-fn hunk_start(header: &str) -> Option<(usize, usize)> {
-    let mut parts = header.split(' ').skip(1);
-    let mut start = |sign: char| -> Option<usize> {
-        let range = parts.next()?.strip_prefix(sign)?;
-        let line: usize = range.split(',').next()?.parse().ok()?;
-        Some(line.max(1))
-    };
-    Some((start('-')?, start('+')?))
 }
 
 #[cfg(test)]
@@ -266,7 +240,7 @@ mod tests {
     #[test]
     fn changed_lines_sit_beside_what_they_replaced() {
         let diff =
-            "@@ -4,4 +4,5 @@\n same\n-old\n-gone\n+new\n+\tmore\n+extra\n end\n\\ No newline";
+            "@@ -1,4 +1,5 @@\n same\n-old\n-gone\n+new\n+\tmore\n+extra\n end\n\\ No newline";
         let row = |left, right, changed| Row::Lines {
             left,
             right,
@@ -275,11 +249,11 @@ mod tests {
         assert_eq!(
             pair(&lines(diff)),
             [
-                row(side(4, "same"), side(4, "same"), false),
-                row(side(5, "old"), side(5, "new"), true),
-                row(side(6, "gone"), side(6, "    more"), true),
-                row(None, side(7, "extra"), true),
-                row(side(7, "end"), side(8, "end"), false),
+                row(side(1, "same"), side(1, "same"), false),
+                row(side(2, "old"), side(2, "new"), true),
+                row(side(3, "gone"), side(3, "    more"), true),
+                row(None, side(4, "extra"), true),
+                row(side(4, "end"), side(5, "end"), false),
             ]
         );
         // A new file has nothing on the left; a note is kept as it is.

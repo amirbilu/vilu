@@ -10,8 +10,6 @@ pub struct Git {
     /// The name of the repository's top directory.
     pub project: String,
     pub branch: String,
-    /// How many `files` there are.
-    pub changes: usize,
     /// The repository's top directory.
     pub root: PathBuf,
     /// The main branch that `files` are compared with, when there is one.
@@ -52,7 +50,7 @@ pub fn probe(dir: &Path) -> Option<Git> {
     let top = git(&["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(top.trim());
     let project = root.file_name()?.to_string_lossy().into_owned();
-    let (branch, _) = parse(&git(&["status", "--porcelain=v2", "--branch"])?);
+    let branch = branch(&git(&["status", "--porcelain=v2", "--branch"])?);
 
     // Compare with the commit where this branch left master (or main). With
     // no such branch the last commit stands in, and before the first commit,
@@ -65,17 +63,13 @@ pub fn probe(dir: &Path) -> Option<Git> {
         Some((_, fork)) => Some(fork.clone()),
         None => git(&["rev-parse", "--verify", "--quiet", "HEAD"]).map(|_| "HEAD".to_string()),
     };
-    let diff = ["diff", "--name-status", "--no-renames"];
-    let tracked = match &against {
-        Some(commit) => git(&[&diff[..], &[commit.as_str()]].concat()),
-        None => git(&[&diff[..], &["--cached"]].concat()),
-    };
+    let from = against.as_deref().unwrap_or("--cached");
+    let tracked = git(&["diff", "--name-status", "--no-renames", from]);
     let untracked = git(&["ls-files", "--others", "--exclude-standard"]);
     let files = changed_files(&tracked.unwrap_or_default(), &untracked.unwrap_or_default());
     Some(Git {
         project,
         branch,
-        changes: files.len(),
         root,
         base: fork.map(|(base, _)| base),
         against,
@@ -91,11 +85,11 @@ pub fn diff(root: &Path, file: &Change, against: Option<&str>) -> Vec<String> {
     command.arg("-C").arg(root);
     command.args(["-c", "core.quotePath=false", "diff", "--no-color"]);
     command.args(["--no-ext-diff", "--no-renames", "--unified=1000000"]);
-    match (file.status, against) {
-        ('?', _) => command.args(["--no-index", "--", "/dev/null", &file.path]),
-        (_, Some(commit)) => command.args([commit, "--", &file.path]),
-        (_, None) => command.args(["--cached", "--", &file.path]),
-    };
+    if file.status == '?' {
+        command.args(["--no-index", "--", "/dev/null", &file.path]);
+    } else {
+        command.args([against.unwrap_or("--cached"), "--", &file.path]);
+    }
     let output = command.env("GIT_OPTIONAL_LOCKS", "0").output();
     // With `--no-index`, git reports a difference as a failure; its output
     // is what counts.
@@ -153,9 +147,9 @@ fn changed_files(tracked: &str, untracked: &str) -> Vec<Change> {
     files
 }
 
-/// The branch and the number of changed files in `git status --porcelain=v2
-/// --branch` output. Off a branch, the commit's short hash stands in.
-fn parse(status: &str) -> (String, usize) {
+/// The branch in `git status --porcelain=v2 --branch` output. Off a branch,
+/// the commit's short hash stands in.
+fn branch(status: &str) -> String {
     let header = |key: &str| {
         let mut lines = status.lines();
         lines.find_map(|line| {
@@ -164,14 +158,12 @@ fn parse(status: &str) -> (String, usize) {
                 .strip_prefix(' ')
         })
     };
-    let branch = match header("branch.head") {
+    match header("branch.head") {
         Some("(detached)") | None => header("branch.oid")
             .map(|oid| oid.chars().take(7).collect())
             .unwrap_or_default(),
         Some(name) => name.to_string(),
-    };
-    let changed = |line: &&str| !line.starts_with('#') && !line.is_empty();
-    (branch, status.lines().filter(changed).count())
+    }
 }
 
 #[cfg(test)]
@@ -179,12 +171,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_output_gives_the_branch_and_the_number_of_changed_files() {
-        let status = "# branch.oid 0123456789abcdef\n# branch.head main\n\
-                      1 .M N... 100644 100644 100644 a b src/app.rs\n? notes.txt\n";
-        assert_eq!(parse(status), ("main".to_string(), 2));
+    fn status_output_gives_the_branch() {
+        let status = "# branch.oid 0123456789abcdef\n# branch.head main\n";
+        assert_eq!(branch(status), "main");
         let detached = "# branch.oid 0123456789abcdef\n# branch.head (detached)\n";
-        assert_eq!(parse(detached), ("0123456".to_string(), 0));
+        assert_eq!(branch(detached), "0123456");
     }
 
     #[test]

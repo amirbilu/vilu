@@ -21,6 +21,7 @@ pub struct State {
 /// One session tab.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
+    /// The tab's name: the program's, until it sets a terminal title.
     pub name: String,
     /// The directory to start it in.
     pub dir: PathBuf,
@@ -50,15 +51,9 @@ fn tracks_claude(command: &[String]) -> bool {
         return false;
     };
     let chosen = ["--session-id", "-r", "--resume", "-c", "--continue"];
-    let picks = |arg: &String| {
-        chosen
-            .iter()
-            .any(|flag| arg.split('=').next() == Some(flag))
-    };
-    Path::new(program)
-        .file_name()
-        .is_some_and(|n| n == "claude")
-        && !args.iter().any(picks)
+    let picks = |arg: &String| chosen.contains(&arg.split('=').next().unwrap_or_default());
+    let is_claude = Path::new(program).file_name() == Some("claude".as_ref());
+    is_claude && !args.iter().any(picks)
 }
 
 /// The command line that starts or resumes `session`.
@@ -129,13 +124,8 @@ pub fn load(file: &Path) -> Option<State> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
 }
 
-/// Write `state` to `file`; with no sessions left there is nothing to reopen
-/// and the file is removed.
+/// Write `state` to `file`.
 pub fn save(file: &Path, state: &State) {
-    if state.sessions.is_empty() {
-        let _ = fs::remove_file(file);
-        return;
-    }
     let Ok(text) = serde_json::to_vec_pretty(state) else {
         return;
     };
@@ -195,10 +185,10 @@ mod tests {
     }
 
     #[test]
-    fn saved_tabs_are_read_back_and_removed_when_none_are_left() {
+    fn saved_tabs_are_read_back() {
         let dir = env::temp_dir().join(format!("vilu-state-{}", std::process::id()));
         let file = dir.join("tabs.json");
-        let mut state = State {
+        let state = State {
             command: words("claude"),
             current: 1,
             sessions: vec![
@@ -207,10 +197,7 @@ mod tests {
             ],
         };
         save(&file, &state);
-        assert_eq!(load(&file), Some(state.clone()));
-        state.sessions.clear();
-        save(&file, &state);
-        assert_eq!(load(&file), None);
+        assert_eq!(load(&file), Some(state));
         let _ = fs::remove_dir_all(dir);
     }
 }

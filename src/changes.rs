@@ -1,11 +1,11 @@
-//! The files that differ from the main branch, listed under the tree.
+//! The files that differ from the main branch: one of the side column's two views.
 
 use std::path::Path;
 
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -15,19 +15,10 @@ use crate::{
     tree::{file_icon, icons_enabled},
 };
 
+#[derive(Default)]
 pub struct Changes {
     /// The current session's repository, if it is in one.
     pub git: Option<Git>,
-    icons: bool,
-}
-
-impl Default for Changes {
-    fn default() -> Changes {
-        Changes {
-            git: None,
-            icons: icons_enabled(),
-        }
-    }
 }
 
 impl Changes {
@@ -52,20 +43,20 @@ impl Changes {
             Some((folder, name)) => (format!("  {folder}/"), name),
             None => (String::new(), file.path.as_str()),
         };
-        let icon = match self.icons {
+        let icon = match icons_enabled() {
             true => format!("{} ", file_icon(Path::new(&file.path)).0),
             false => String::new(),
         };
         [format!("{} ", file.status), icon, name.to_string(), folder]
     }
 
-    /// The project and the branch, as the tree's first line says where the
-    /// files are; and the main branch it is compared with if it is another.
+    /// The project and the branch, and the main branch it is compared with
+    /// if that is another.
     fn heading(&self) -> [String; 2] {
         let Some(git) = &self.git else {
             return ["changes".into(), String::new()];
         };
-        let icon = if self.icons { "\u{e0a0} " } else { "" };
+        let icon = if icons_enabled() { "\u{e0a0} " } else { "" };
         let branch = match git.base.as_deref() {
             Some(base) if base != git.branch => format!("  {icon}{} vs {base}", git.branch),
             _ => format!("  {icon}{}", git.branch),
@@ -73,17 +64,8 @@ impl Changes {
         [git.project.clone(), branch]
     }
 
-    /// How many files there are, for the right end of the heading.
-    fn count(&self) -> Option<(String, Color)> {
-        Some(match self.git.as_ref()?.files.len() {
-            0 => ("no changes".into(), ADDED),
-            1 => ("1 change".into(), CHANGES),
-            n => (format!("{n} changes"), CHANGES),
-        })
-    }
-
     pub fn line_text(&self, row: usize) -> String {
-        match (row, self.files().get(row.wrapping_sub(1))) {
+        match (row, self.change(row)) {
             (0, _) => self.heading().concat(),
             (_, Some(file)) => self.pieces(file).concat(),
             (1, None) if self.git.is_none() => "not a git repository".into(),
@@ -99,8 +81,8 @@ impl Changes {
             if row >= self.line_count() {
                 break;
             }
-            let line = match self.files().get(row.wrapping_sub(1)) {
-                _ if row == 0 => {
+            let line = match self.change(row) {
+                None if row == 0 => {
                     let [project, branch] = self.heading();
                     let branch = Span::styled(branch, Style::new().fg(INACTIVE_TAB));
                     Line::from(vec![Span::styled(project, bold), branch])
@@ -126,11 +108,17 @@ impl Changes {
             buf.set_line(area.x, area.y + y, &line, area.width);
             // The count goes at the right end of the heading: in words when
             // they fit, or else as the bare number.
-            if let (0, Some((count, color))) = (row, self.count()) {
-                let number = count.split(' ').next().unwrap_or_default().to_string();
-                let fits = |text: &String| line.width() + 2 + text.len() <= area.width as usize;
-                let short = Some(number).filter(|number| number != "no");
-                if let Some(text) = Some(count).filter(&fits).or(short.filter(&fits)) {
+            if let (0, Some(git)) = (row, &self.git) {
+                let (words, color) = match git.files.len() {
+                    0 => ("no changes".to_string(), ADDED),
+                    1 => ("1 change".to_string(), CHANGES),
+                    n => (format!("{n} changes"), CHANGES),
+                };
+                let room = (area.width as usize).saturating_sub(line.width() + 2);
+                let number = git.files.len().to_string();
+                let text = if words.len() <= room { words } else { number };
+                // "no changes" has no short form.
+                if text.len() <= room && text != "0" {
                     let x = area.right() - text.len() as u16;
                     buf.set_string(x, area.y + y, text, Style::new().fg(color));
                 }
@@ -157,7 +145,6 @@ mod tests {
         changes.git = Some(Git {
             project: "project".into(),
             branch: "topic".into(),
-            changes: 2,
             root: "/srv/project".into(),
             base: Some("master".into()),
             against: None,
@@ -167,7 +154,11 @@ mod tests {
         changes.git.as_mut().unwrap().files = vec![change('M', "src/app.rs"), change('?', "notes")];
         assert_eq!(changes.line_count(), 3);
         assert_eq!(changes.line_text(0), "project  topic vs master");
-        assert_eq!(changes.count().unwrap().0, "2 changes");
+        let area = Rect::new(0, 0, 40, 1);
+        let mut buf = Buffer::empty(area);
+        changes.render(&mut buf, area, 0);
+        let drawn: String = (0..40).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(drawn.ends_with(" 2 changes"), "{drawn}");
         changes.git.as_mut().unwrap().branch = "master".into();
         assert_eq!(changes.line_text(0), "project  master");
         assert_eq!(changes.line_text(1), "M app.rs  src/");

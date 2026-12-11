@@ -27,15 +27,12 @@ pub fn icons_enabled() -> bool {
 /// Upper bound on listed entries, so a huge directory cannot stall the UI.
 const LIMIT: usize = 500;
 
-#[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     /// 1 for the root's children, 2 for their children, and so on.
     pub depth: usize,
     pub name: String,
     pub is_dir: bool,
     pub path: PathBuf,
-    /// The file type's Nerd Font glyph and its color.
-    icon: (char, Color),
 }
 
 #[derive(Default)]
@@ -131,7 +128,7 @@ impl Tree {
             let open = self.expanded.contains(&entry.path);
             return Some((if open { FOLDER_OPEN } else { FOLDER }, Color::Blue));
         }
-        Some(entry.icon)
+        Some(file_icon(&entry.path))
     }
 
     /// The root path, with the home directory shortened to `~`.
@@ -204,7 +201,6 @@ fn list(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Ent
                 .to_string_lossy()
                 .into_owned(),
             is_dir,
-            icon: file_icon(&path),
             path: path.clone(),
         });
         if is_dir && expanded.contains(&path) {
@@ -234,7 +230,6 @@ pub mod tests {
             name: name.into(),
             is_dir,
             path: path.into(),
-            icon: ('?', Color::Reset),
         };
         Tree {
             root: "/srv/project".into(),

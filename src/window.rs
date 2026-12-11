@@ -10,7 +10,7 @@ use crate::buffer::Buffer;
 /// The width of the column on the right.
 const SIDE_WIDTH: u16 = 31;
 /// Below this screen width, the side column is hidden.
-const MIN_WIDTH_FOR_SIDE_WINDOWS: u16 = 60;
+const MIN_WIDTH_FOR_SIDE: u16 = 60;
 
 /// Where on the screen a window goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum Place {
     Top,
     /// The large area where sessions and files open.
     Main,
-    /// The column on the right, shared evenly.
+    /// The column on the right.
     Side,
 }
 
@@ -106,14 +106,10 @@ impl Window {
     }
 }
 
-/// The side windows share a column on the right, one blank column away.
-/// Left of it, the top windows get a row each and the main window has the
-/// rest.
+/// The side column is on the right, one blank column away. Left of it the
+/// tabs get the top row and the main window the rest.
 pub fn layout(area: Rect, windows: &mut [Window]) {
-    let count = |place| windows.iter().filter(|w| w.place == place).count();
-    let (top_count, side_count) = (count(Place::Top), count(Place::Side));
-
-    let (left, side) = if side_count > 0 && area.width >= MIN_WIDTH_FOR_SIDE_WINDOWS {
+    let (left, side) = if area.width >= MIN_WIDTH_FOR_SIDE {
         let [left, side] = Layout::horizontal([Constraint::Min(0), Constraint::Length(SIDE_WIDTH)])
             .spacing(1)
             .areas(area);
@@ -121,35 +117,28 @@ pub fn layout(area: Rect, windows: &mut [Window]) {
     } else {
         (area, Rect::default())
     };
-    let top_height = (top_count as u16).min(left.height / 2);
+    let tabs_height = 1.min(left.height / 2);
     let [top, main] =
-        Layout::vertical([Constraint::Length(top_height), Constraint::Min(0)]).areas(left);
-    let top_rows = Layout::vertical(vec![Constraint::Length(1); top_count]).split(top);
-    let side_rows = Layout::vertical(vec![Constraint::Fill(1); side_count]).split(side);
+        Layout::vertical([Constraint::Length(tabs_height), Constraint::Min(0)]).areas(left);
 
-    let (mut top_rows, mut side_rows) = (top_rows.iter(), side_rows.iter());
     for window in windows {
-        let outer = match window.place {
-            Place::Main => Some(&main),
-            Place::Top => top_rows.next(),
-            Place::Side => side_rows.next(),
+        window.outer = match window.place {
+            Place::Top => top,
+            Place::Main => main,
+            Place::Side => side,
         };
-        window.outer = outer.copied().unwrap_or_default();
         window.area = match window.place {
-            // Side windows keep a blank cell on the left and right, and
-            // their bottom row for a hint.
+            // The side column keeps a blank cell on the left and right, and
+            // its bottom row for a hint.
             Place::Side => {
-                let inner = window.outer.inner(Margin::new(1, 0));
-                Rect::new(
-                    inner.x,
-                    inner.y,
-                    inner.width,
-                    inner.height.saturating_sub(1),
-                )
+                let inner = side.inner(Margin::new(1, 0));
+                Rect {
+                    height: inner.height.saturating_sub(1),
+                    ..inner
+                }
             }
             _ => window.outer,
-        }
-        .intersection(window.outer);
+        };
     }
 }
 
@@ -160,8 +149,6 @@ mod tests {
 
     fn tree_buffer() -> Buffer {
         Buffer {
-            name: "tree".into(),
-            session: false,
             kind: Kind::Tree(tree::tests::sample()),
         }
     }
@@ -222,17 +209,5 @@ mod tests {
         assert_eq!(windows[2].area, Rect::new(0, 0, 59, 1));
         assert_eq!(windows[0].area, Rect::new(0, 1, 59, 19));
         assert!(!windows[1].is_visible());
-    }
-
-    #[test]
-    fn side_windows_share_the_column() {
-        let mut windows = [
-            Window::new(0, Place::Main),
-            Window::new(1, Place::Side),
-            Window::new(2, Place::Side),
-        ];
-        layout(Rect::new(0, 0, 100, 21), &mut windows);
-        assert_eq!(windows[1].area, Rect::new(70, 0, 29, 10));
-        assert_eq!(windows[2].area, Rect::new(70, 11, 29, 9));
     }
 }

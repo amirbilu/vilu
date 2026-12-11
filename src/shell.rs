@@ -1,6 +1,6 @@
-//! The user's shell, running in a pseudo-terminal behind a terminal emulator.
+//! A program (a session) running in a pseudo-terminal behind a terminal emulator.
 
-use std::{borrow::Cow, collections::HashMap, io, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
 
 use alacritty_terminal::{
     Term,
@@ -79,7 +79,8 @@ pub struct Shell {
     /// `None` for a terminal with no process behind it, used in tests.
     sender: Option<EventLoopSender>,
     size: Size,
-    pid: Option<u32>,
+    /// The process id of the program in the terminal; `None` in tests.
+    pub pid: Option<u32>,
 }
 
 impl Shell {
@@ -143,12 +144,11 @@ impl Shell {
         }
     }
 
-    pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
-        let bytes = bytes.into();
+    pub fn write(&self, bytes: Vec<u8>) {
         if let Some(sender) = &self.sender
             && !bytes.is_empty()
         {
-            let _ = sender.send(Msg::Input(bytes));
+            let _ = sender.send(Msg::Input(bytes.into()));
         }
     }
 
@@ -161,7 +161,7 @@ impl Shell {
     }
 
     pub fn resize(&mut self, size: Size) {
-        if size == self.size || size.cols == 0 || size.lines == 0 {
+        if size == self.size {
             return;
         }
         self.size = size;
@@ -171,12 +171,7 @@ impl Shell {
         }
     }
 
-    /// The process id of the program in the terminal.
-    pub fn pid(&self) -> Option<u32> {
-        self.pid
-    }
-
-    /// The shell's working directory. Only known on Linux, through /proc.
+    /// The program's working directory. Only known on Linux, through /proc.
     pub fn cwd(&self) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{}/cwd", self.pid?)).ok()
     }
