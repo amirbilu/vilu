@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" alt="The vilu logo" width="160"></p>
+
 # vilu
 
 vi, for the age of agents.
