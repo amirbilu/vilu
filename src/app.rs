@@ -439,6 +439,7 @@ impl App {
             }
             (Pending::Prefix, KeyCode::Char('c')) => self.new_session(),
             (Pending::Prefix, KeyCode::Char('C')) => self.ask_where(),
+            (Pending::Prefix, KeyCode::Char('d')) => self.close_session(),
             (Pending::Prefix, KeyCode::Char('t')) => self.toggle_side(),
             // Leaves with the sessions still saved, to be restored next time.
             (Pending::Prefix, KeyCode::Char('q')) => self.should_quit = true,
@@ -550,6 +551,26 @@ impl App {
         if let Some(buffer) = self.session_buffer(terminal) {
             self.show(MAIN, buffer);
             self.focus = MAIN;
+        }
+    }
+
+    /// End the current session: its program is hung up on and its tab goes,
+    /// leaving the one after it, or else before it. The last session takes
+    /// vilu with it.
+    fn close_session(&mut self) {
+        let sessions = self.session_terminals();
+        let Some(at) = sessions.iter().position(|&id| id == self.current_session) else {
+            return;
+        };
+        if let Some(index) = self.session_buffer(self.current_session) {
+            self.close_buffer(index);
+        }
+        match sessions
+            .get(at + 1)
+            .or(at.checked_sub(1).map(|i| &sessions[i]))
+        {
+            Some(&next) => self.show_session(next),
+            None => self.should_quit = true,
         }
     }
 
@@ -968,7 +989,8 @@ pub mod tests {
     }
 
     fn tabs(app: &App) -> String {
-        app.buffers[2].line_text(0)
+        let is_tabs = |buffer: &&Buffer| matches!(buffer.kind, Kind::Sessions(_));
+        app.buffers.iter().find(is_tabs).unwrap().line_text(0)
     }
 
     /// As `app`, with the tree listing the real directory `root`.
@@ -1074,6 +1096,42 @@ pub mod tests {
         assert!(app.prompt.is_none());
         assert_eq!(app.session_terminals().len(), 2);
         assert_eq!(feed(&mut app, "x"), b"x");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn prefix_d_ends_the_current_session_and_its_program() {
+        let root = std::fs::canonicalize(tree::tests::fixture("app-close")).unwrap();
+        let mut app = app_running_sh(root.clone());
+        prefix(&mut app, "c");
+        prefix(&mut app, "c");
+        let pid = app.shell().unwrap().pid.unwrap();
+        let running = |pid: u32| {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            // A program that was hung up on lingers as a zombie until reaped.
+            status.is_ok_and(|status| !status.contains(") Z "))
+        };
+        assert!(running(pid));
+
+        // The last tab gives way to the one before it, a middle one to the next.
+        prefix(&mut app, "d");
+        assert_eq!(tabs(&app), " 1 shell │ 2 sh │ +");
+        assert_eq!((app.shell().unwrap().id, app.mode()), (1, Mode::Terminal));
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            !running(pid)
+        });
+        assert!(gone);
+        prefix(&mut app, "1");
+        prefix(&mut app, "d");
+        assert_eq!(
+            (tabs(&app).as_str(), app.shell().unwrap().id),
+            (" 1 sh │ +", 1)
+        );
+        assert!(!app.should_quit);
+
+        prefix(&mut app, "d");
+        assert!(app.should_quit);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

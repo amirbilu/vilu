@@ -26,9 +26,8 @@ it.
 
 ## What you get
 
-- **Sessions as tabs.** Each tab is a real terminal running Claude Code, or
-  any other program you start it with. Quit, come back, and the tabs are where
-  you left them, each conversation resumed.
+- **Sessions as tabs.** Each tab is a real terminal running Claude Code. Quit,
+  come back, and the tabs are where you left them, each conversation resumed.
 - **A list of changes.** Every file that differs from where your branch left
   `master` or `main`, committed or not, under the project, the branch and a
   count.
@@ -44,9 +43,13 @@ it.
 ## Run it
 
 ```sh
-cargo run             # Claude Code, in the current directory
-cargo run -- fish     # or anything else as the session
+cargo run                                               # Claude Code, in the current directory
+cargo run -- claude --permission-mode acceptEdits       # the same, started your way
 ```
+
+Claude Code is the only agent vilu supports for now. Support for other agents
+may be added in the future. Another program given in its place does run in the
+tabs, as in any terminal, but nothing is done to bring its conversations back.
 
 It wants a terminal with 24-bit color, and a
 [Nerd Font](https://www.nerdfonts.com) for the icons (`VILU_ICONS=0` if you
@@ -78,6 +81,7 @@ real `Ctrl-b` through.
 | `o`             | move to the next window                 |
 | `c`             | new session                             |
 | `C`             | new session in a directory you type     |
+| `d`             | end the current session                 |
 | `n` `p`         | next, previous session                  |
 | `1`–`9`         | go to that session                      |
 | `t`             | flip the side column: changes or files  |
