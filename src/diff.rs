@@ -101,6 +101,32 @@ impl Diff {
         }
     }
 
+    /// The pairs of lines on rows `first..=last`, leaving out the name.
+    fn pairs(&self, first: usize, last: usize) -> impl Iterator<Item = (&Side, &Side)> {
+        (first.max(1)..=last).filter_map(|row| match self.rows.get(row - 1)? {
+            Row::Lines { left, right, .. } => Some((left, right)),
+            Row::Note(_) => None,
+        })
+    }
+
+    /// The first and last line of the file as it is now on rows
+    /// `first..=last`; nothing when those rows only have lines it lost.
+    pub fn lines_now(&self, first: usize, last: usize) -> Option<(usize, usize)> {
+        let mut numbers = self
+            .pairs(first, last)
+            .filter_map(|(_, right)| right.as_ref());
+        let start = numbers.next()?.0;
+        Some((start, numbers.last().map_or(start, |(number, _)| *number)))
+    }
+
+    /// The original's text on rows `first..=last`.
+    pub fn lines_before(&self, first: usize, last: usize) -> Vec<&str> {
+        let pairs = self.pairs(first, last);
+        pairs
+            .filter_map(|(left, _)| left.as_ref().map(|(_, text)| text.as_str()))
+            .collect()
+    }
+
     /// The file's name on the first row, then one row per pair of lines.
     pub fn line_count(&self) -> usize {
         1 + self.rows.len()
@@ -263,6 +289,21 @@ mod tests {
             .map(|row| diff.line_at(row))
             .collect();
         assert_eq!(at, [1, 1, 2, 3, 3]);
+    }
+
+    #[test]
+    fn rows_tell_the_lines_they_hold_now_and_before() {
+        let lines = lines("@@ -1,4 +1,3 @@\n same\n-gone\n-also\n+new\n end");
+        let file = Change {
+            status: 'M',
+            path: "a.rs".into(),
+        };
+        let diff = Diff::new(file, lines);
+        // Rows: the name, same, gone|new, also|nothing, end.
+        assert_eq!(diff.lines_now(0, 4), Some((1, 3)));
+        assert_eq!(diff.lines_now(2, 2), Some((2, 2)));
+        assert_eq!(diff.lines_now(3, 3), None);
+        assert_eq!(diff.lines_before(3, 3), ["also"]);
     }
 
     #[test]

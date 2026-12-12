@@ -7,9 +7,9 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, PREFIX, Side},
+    app::{App, PREFIX, Selection, Side},
     prompt::Prompt,
-    theme::{ACTIVE_TAB, BAR, DELETED, DIVIDER, INACTIVE_TAB},
+    theme::{ACTIVE_TAB, BAR, DELETED, DIVIDER, INACTIVE_TAB, SELECTION},
     window::{MAIN, SIDE},
 };
 
@@ -43,6 +43,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
             frame.buffer_mut().set_line(area.x, y, &hint, area.width);
         }
         buffer.render(frame.buffer_mut(), area, window.top);
+        if at == MAIN
+            && let Some(selection) = app.selection()
+        {
+            shade(frame.buffer_mut(), area, window.top, selection);
+        }
     }
 
     // Messages borrow the bottom row of the screen, and a mark in its corner
@@ -52,6 +57,21 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if !app.message.is_empty() {
         frame.render_widget(Clear, bottom);
         frame.render_widget(Paragraph::new(app.message.as_str()), bottom);
+    }
+
+    // While a selection is being made, what can be done with it.
+    if app.selection().is_some() && app.message.is_empty() {
+        let width = app.windows[MAIN].area.width.min(bottom.width);
+        let row = Rect { width, ..bottom };
+        frame.render_widget(Clear, row);
+        let hint = Line::from(vec![
+            Span::styled(" VISUAL ", Style::new().fg(BAR).bg(ACTIVE_TAB).bold()),
+            Span::styled("  > ", Style::new().fg(ACTIVE_TAB)),
+            Span::styled("to the agent", Style::new().fg(DIVIDER)),
+            Span::styled("  Esc ", Style::new().fg(ACTIVE_TAB)),
+            Span::styled("stop", Style::new().fg(DIVIDER)),
+        ]);
+        frame.buffer_mut().set_line(row.x, row.y, &hint, width);
     }
 
     if app.prefix_pending() {
@@ -69,6 +89,35 @@ pub fn draw(frame: &mut Frame, app: &App) {
     };
     if let Some(position) = position {
         frame.set_cursor_position(position);
+    }
+}
+
+/// Shade the part of a selection that is on screen: whole rows for lines,
+/// or from where it began to the cursor for characters.
+fn shade(buf: &mut ratatui::buffer::Buffer, area: Rect, top: usize, selection: Selection) {
+    let Selection { start, end, lines } = selection;
+    let width = area.width as usize;
+    for row in start.0.max(top)..=end.0 {
+        let y = row - top;
+        if y >= area.height as usize {
+            break;
+        }
+        let from = if lines || row != start.0 { 0 } else { start.1 };
+        let to = if lines || row != end.0 {
+            width
+        } else {
+            end.1 + 1
+        };
+        let (from, to) = (from.min(width), to.min(width));
+        if to > from {
+            let rect = Rect::new(
+                area.x + from as u16,
+                area.y + y as u16,
+                (to - from) as u16,
+                1,
+            );
+            buf.set_style(rect, Style::new().bg(SELECTION));
+        }
     }
 }
 

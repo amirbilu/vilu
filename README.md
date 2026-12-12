@@ -2,7 +2,7 @@
 
 <p align="center"><b>vi, for the age of agents.</b></p>
 
-![Two Claude Code sessions in vilu, in two projects: asking each for a change, switching between them, and reading a diff](assets/demo.gif)
+![Two Claude Code sessions in vilu, in two projects: asking each for a change, reading a diff, picking lines in it and sending them back to the agent, and switching between them](assets/demo.gif)
 
 I lived in vim for years. Then coding agents showed up, and I stopped opening
 it. vilu is what I wanted in its place:
@@ -16,7 +16,7 @@ went looking for there and didn't find. Completely vibe coded.
 
 Keep it simple, keep it short, depend on nothing.
 
-One binary, and only about 3,200 lines of Rust behind it, tests not counted.
+One binary, and only about 3,500 lines of Rust behind it, tests not counted.
 No server in the background, no tmux underneath, no plugins, no config file.
 Just `git` and the agent you were going to run anyway.
 
@@ -30,6 +30,9 @@ Just `git` and the agent you were going to run anyway.
   `main`, committed or not.
 - **Side-by-side diffs.** Before on the left, now on the right, syntax
   highlighted, and keeping up while the agent is still editing.
+- **Point, then ask.** Pick lines in a diff or a file with `V`, press `>`, and
+  the agent's prompt has `@tally.py#L3-5` in it, waiting for what you want
+  done with them.
 - **Files.** The directory tree, one key away. Pick a file and read it without
   leaving the session.
 - **One set of keys.** The agent's scrollback, the tree, the changes, a diff:
@@ -103,6 +106,8 @@ Press it twice to send a real `Ctrl-b` through.
 | `-`                                  | in the files: up to the parent folder       |
 | `s`                                  | in the files: new session in that folder    |
 | `e`                                  | edit the file in `$EDITOR`, at that line    |
+| `v` `V`                              | select characters, lines                    |
+| `>`                                  | send the selection to the agent             |
 
 `Ctrl-b C` opens a box that lists the folders matching what you type. `Ctrl-j`
 and `Ctrl-k` pick one, `Ctrl-l` or `Tab` steps in, `Ctrl-h` steps back out,

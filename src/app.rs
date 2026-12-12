@@ -67,6 +67,24 @@ pub enum Side {
     Files,
 }
 
+/// Where a selection in the main window began, made with `v` for characters
+/// or `V` for whole lines. It runs from there to the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Visual {
+    pub row: usize,
+    pub col: usize,
+    pub lines: bool,
+}
+
+/// A selection put in order: its first and last row and column, and
+/// whether it is of whole lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+    pub lines: bool,
+}
+
 pub struct App {
     /// The sessions, in tab order.
     sessions: Vec<Session>,
@@ -92,6 +110,8 @@ pub struct App {
     pending: Option<Pending>,
     /// The question of where a new session starts, while it is being asked.
     pub prompt: Option<Prompt>,
+    /// The selection being made in the main window, if one is.
+    pub visual: Option<Visual>,
     /// A file to open in the user's editor, and the line to open it at,
     /// until the main loop hands the screen over to it.
     pub edit: Option<(PathBuf, usize)>,
@@ -241,6 +261,7 @@ impl App {
             should_quit: false,
             pending: None,
             prompt: None,
+            visual: None,
             edit: None,
             command,
             events,
@@ -316,6 +337,7 @@ impl App {
     /// Start the main window afresh on something else: a session, which
     /// takes keys straight away, or a file or diff, which does not.
     fn reset_main(&mut self, insert: bool) {
+        self.visual = None;
         let window = &mut self.windows[MAIN];
         window.insert = insert;
         (window.row, window.col, window.top) = (0, 0, 0);
@@ -377,6 +399,10 @@ impl App {
             current: session.shell.id == self.current,
         };
         self.tabs.rows = self.sessions.iter().map(row).collect();
+        // A selection lasts as long as the main window is being read.
+        if self.focus != MAIN || self.windows[MAIN].insert {
+            self.visual = None;
+        }
         for at in [MAIN, SIDE, TOP] {
             self.with_window(at, |window, buffer| window.sync(buffer));
         }
@@ -503,6 +529,10 @@ impl App {
             }
         }
         match key.code {
+            KeyCode::Char('v') if self.focus == MAIN => self.toggle_visual(false),
+            KeyCode::Char('V') if self.focus == MAIN => self.toggle_visual(true),
+            KeyCode::Esc => self.visual = None,
+            KeyCode::Char('>') if self.visual.is_some() => self.send_selection(),
             KeyCode::Char('j') | KeyCode::Down => self.motion(Motion::Down(1)),
             KeyCode::Char('k') | KeyCode::Up => self.motion(Motion::Up(1)),
             KeyCode::Char('h') | KeyCode::Left => self.motion(Motion::Left),
@@ -619,6 +649,109 @@ impl App {
         };
         if let Some(dir) = dir.map(Path::to_path_buf) {
             self.new_session_in(dir);
+        }
+    }
+
+    /// Start a selection at the cursor, switch it between characters and
+    /// lines, or with the key it was started with, stop it.
+    fn toggle_visual(&mut self, lines: bool) {
+        let Window { row, col, .. } = self.windows[MAIN];
+        self.visual = match self.visual {
+            Some(visual) if visual.lines == lines => None,
+            Some(visual) => Some(Visual { lines, ..visual }),
+            None => Some(Visual { row, col, lines }),
+        };
+    }
+
+    /// The selection in the main window, from its start to its end. In a
+    /// diff it is always of whole lines.
+    pub fn selection(&self) -> Option<Selection> {
+        let visual = self.visual?;
+        let Window { row, col, .. } = self.windows[MAIN];
+        let (start, end) = match (visual.row, visual.col) <= (row, col) {
+            true => ((visual.row, visual.col), (row, col)),
+            false => ((row, col), (visual.row, visual.col)),
+        };
+        let lines = visual.lines || matches!(self.view, Some(View::Diff(..)));
+        Some(Selection { start, end, lines })
+    }
+
+    /// What `>` types for the agent: in a file or diff, a reference to the
+    /// lines picked out, as `@src/main.rs#L12-18`, which Claude Code reads
+    /// those lines from; lines a diff shows the file has lost, and text in
+    /// the session itself, as they are.
+    pub fn selection_text(&self) -> Option<String> {
+        let Selection { start, end, lines } = self.selection()?;
+        let (first, last) = (start.0, end.0);
+        let text = match &self.view {
+            Some(View::File(file)) => self.reference(file.path(), Some((first + 1, last + 1))),
+            Some(View::Diff(diff, root)) => {
+                let path = root.join(&diff.file.path);
+                match diff.lines_now(first, last) {
+                    Some(numbers) => self.reference(&path, Some(numbers)),
+                    None => {
+                        let lost = diff.lines_before(first, last);
+                        let lost: Vec<String> =
+                            lost.iter().map(|line| format!("-{line}")).collect();
+                        format!(
+                            "{}\n{}\n",
+                            self.reference(&path, None).trim_end(),
+                            lost.join("\n")
+                        )
+                    }
+                }
+            }
+            None => {
+                let shell = self.shell()?;
+                let mut picked: Vec<String> =
+                    (first..=last).map(|row| shell.line_text(row)).collect();
+                // By characters, the last line ends at the cursor and the
+                // first starts where the selection did; cut in that order, as
+                // they may be the same line.
+                if !lines {
+                    if let Some(line) = picked.last_mut() {
+                        *line = line.chars().take(end.1 + 1).collect();
+                    }
+                    picked[0] = picked[0].chars().skip(start.1).collect();
+                }
+                match picked.len() {
+                    1 => format!("{} ", picked[0]),
+                    _ => format!("{}\n", picked.join("\n")),
+                }
+            }
+        };
+        Some(text)
+    }
+
+    /// `@path`, and `#L12` or `#L12-18` for lines of it, with a blank after
+    /// it to go on typing from. The path is from where the session is, when
+    /// the file is under it.
+    fn reference(&self, path: &Path, lines: Option<(usize, usize)>) -> String {
+        let session = self.session(self.current);
+        let dir =
+            session.and_then(|session| session.shell.cwd().or(Some(session.saved.dir.clone())));
+        let shown = dir
+            .and_then(|dir| path.strip_prefix(dir).ok().map(Path::to_path_buf))
+            .unwrap_or_else(|| path.to_path_buf());
+        let lines = match lines {
+            Some((first, last)) if first == last => format!("#L{first}"),
+            Some((first, last)) => format!("#L{first}-{last}"),
+            None => String::new(),
+        };
+        format!("@{}{lines} ", shown.display())
+    }
+
+    /// Type the selection into the current session for its agent, and go
+    /// back to the session to say what to do with it. Enter is left to you.
+    fn send_selection(&mut self) {
+        let Some(text) = self.selection_text() else {
+            return;
+        };
+        self.visual = None;
+        self.show_session(self.current);
+        self.windows[MAIN].insert = true;
+        if let Some(shell) = self.shell() {
+            shell.paste(&text);
         }
     }
 
@@ -896,6 +1029,8 @@ fn size_of(area: Rect) -> Size {
 pub mod tests {
     use super::*;
     use crate::{git::Git, tree};
+
+    const OUTPUT_SH: &str = "$ echo hi\r\nhi\r\n$ ";
 
     /// An 80x5 screen: the session tabs on the top row, then four rows with a
     /// 48-column session that has printed `output` beside the sample tree.
@@ -1239,6 +1374,76 @@ pub mod tests {
         assert_eq!(feed(&mut app, "x"), b"x");
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn lines_picked_in_a_file_go_to_the_agent_as_a_reference() {
+        let root = tree::tests::fixture("app-visual");
+        let mut app = app_in(root.clone());
+        prefix(&mut app, "l");
+        feed(&mut app, "G\n");
+        prefix(&mut app, "h");
+        // One line, then two; the file is not under the session's folder,
+        // so its whole path is given.
+        feed(&mut app, "V");
+        let path = root.join("a.txt").display().to_string();
+        assert_eq!(app.selection_text(), Some(format!("@{path}#L1 ")));
+        feed(&mut app, "j");
+        assert_eq!(app.selection_text(), Some(format!("@{path}#L1-2 ")));
+
+        // `>` puts the file away and goes back to typing in the session.
+        feed(&mut app, ">");
+        assert!(app.view.is_none() && app.visual.is_none());
+        assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
+
+        // Esc, or the same key again, stops a selection.
+        prefix(&mut app, "l");
+        feed(&mut app, "\n");
+        prefix(&mut app, "h");
+        feed(&mut app, "V");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.selection(), None);
+        feed(&mut app, "vv");
+        assert_eq!(app.selection(), None);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn lines_picked_in_a_diff_are_where_they_are_now_or_what_was_lost() {
+        let mut app = app("");
+        let lines = "@@ -1,3 +1,2 @@\n same\n-gone\n+new\n-lost\n end";
+        let lines: Vec<String> = lines.lines().map(String::from).collect();
+        let file = Change {
+            status: 'M',
+            path: "src/a.rs".into(),
+        };
+        app.view = Some(View::Diff(Diff::new(file, lines), "/srv/project".into()));
+        app.windows[MAIN].insert = false;
+        // Rows: the name, same, gone|new, lost|nothing, end. Under the
+        // session's folder, the path is from there.
+        feed(&mut app, "jjv");
+        assert_eq!(app.selection_text().as_deref(), Some("@src/a.rs#L2 "));
+        feed(&mut app, "kk");
+        assert_eq!(app.selection_text().as_deref(), Some("@src/a.rs#L1-2 "));
+        app.visual = None;
+        feed(&mut app, "jjjV");
+        assert_eq!(app.selection_text().as_deref(), Some("@src/a.rs\n-lost\n"));
+    }
+
+    #[test]
+    fn text_picked_in_the_session_goes_as_it_is() {
+        let mut app = app(OUTPUT_SH);
+        prefix(&mut app, "[");
+        // From the prompt, up to `hi`: by characters, then by lines.
+        feed(&mut app, "k0v$");
+        assert_eq!(app.selection_text().as_deref(), Some("hi "));
+        feed(&mut app, "Vk");
+        assert_eq!(app.selection_text().as_deref(), Some("$ echo hi\nhi\n"));
+        // Part of a line: from the `e` of `echo` to the blank after it.
+        app.visual = None;
+        feed(&mut app, "lvlll");
+        assert_eq!(app.selection_text().as_deref(), Some("echo "));
     }
 
     #[test]
