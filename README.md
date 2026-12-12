@@ -16,8 +16,9 @@ went looking for there and didn't find. Completely vibe coded.
 
 Keep it simple, keep it short, depend on nothing.
 
-One binary. No server in the background, no tmux underneath, no plugins, no
-config file. Just `git` and the agent you were going to run anyway.
+One binary, and only about 3,300 lines of Rust behind it, tests not counted.
+No server in the background, no tmux underneath, no plugins, no config file.
+Just `git` and the agent you were going to run anyway.
 
 ## What you get
 
@@ -34,11 +35,20 @@ config file. Just `git` and the agent you were going to run anyway.
 - **One set of keys.** The agent's scrollback, the tree, the changes, a diff:
   each is a buffer in a window, and the same vim motions move through them all.
 
+## Install it
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh
+```
+
+That puts the latest release in `~/.local/bin` (Linux x86-64 for now). Or
+build it yourself, with `cargo install --git https://github.com/amirbilu/vilu`.
+
 ## Run it
 
 ```sh
-cargo run                                          # Claude Code, in the current directory
-cargo run -- claude --permission-mode acceptEdits  # the same, started your way
+vilu                                          # Claude Code, in the current directory
+vilu claude --permission-mode acceptEdits     # the same, started your way
 ```
 
 Claude Code is the only agent supported for now. Others may come later.

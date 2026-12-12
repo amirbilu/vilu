@@ -1,0 +1,73 @@
+#!/bin/sh
+# Install vilu: download the latest release for this machine and put the
+# binary in ~/.local/bin.
+#
+#   curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh
+#
+# VILU_VERSION picks a release other than the latest, as in v0.1.0.
+# VILU_INSTALL_DIR picks a directory other than ~/.local/bin.
+
+set -eu
+
+REPO="amirbilu/vilu"
+
+fail() {
+    echo "vilu: $1" >&2
+    exit 1
+}
+
+# All in a function, so that a download cut short runs none of it.
+main() {
+    command -v curl >/dev/null || fail "curl is needed to download the release"
+    command -v tar >/dev/null || fail "tar is needed to unpack the release"
+
+    os=$(uname -s)
+    arch=$(uname -m)
+    case "$os-$arch" in
+        Linux-x86_64 | Linux-amd64) name="linux-x86_64" ;;
+        *) fail "there is no release for $os $arch yet; build it with cargo instead" ;;
+    esac
+
+    archive="vilu-$name.tar.gz"
+    if [ -n "${VILU_VERSION:-}" ]; then
+        url="https://github.com/$REPO/releases/download/$VILU_VERSION"
+    else
+        url="https://github.com/$REPO/releases/latest/download"
+    fi
+    dir="${VILU_INSTALL_DIR:-$HOME/.local/bin}"
+
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+
+    echo "Downloading $archive"
+    curl -fsSL "$url/$archive" -o "$tmp/$archive" ||
+        fail "could not download $url/$archive"
+    curl -fsSL "$url/$archive.sha256" -o "$tmp/$archive.sha256" ||
+        fail "could not download the checksum of $archive"
+
+    # The checksum file names the archive, so it is checked from beside it.
+    if command -v sha256sum >/dev/null; then
+        (cd "$tmp" && sha256sum -c "$archive.sha256" >/dev/null) ||
+            fail "the download does not match its checksum"
+    elif command -v shasum >/dev/null; then
+        (cd "$tmp" && shasum -a 256 -c "$archive.sha256" >/dev/null) ||
+            fail "the download does not match its checksum"
+    else
+        fail "sha256sum or shasum is needed to check the download"
+    fi
+
+    tar -xzf "$tmp/$archive" -C "$tmp"
+    mkdir -p "$dir"
+    # Moved into place in one step, so a vilu that is running is not cut short.
+    cp "$tmp/vilu-$name/vilu" "$dir/.vilu.new"
+    chmod 755 "$dir/.vilu.new"
+    mv "$dir/.vilu.new" "$dir/vilu"
+
+    echo "Installed vilu in $dir"
+    case ":$PATH:" in
+        *":$dir:"*) ;;
+        *) echo "$dir is not on your PATH. Add it, or run $dir/vilu" ;;
+    esac
+}
+
+main
