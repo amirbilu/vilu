@@ -35,6 +35,8 @@ pub enum Motion {
     Screen(usize),
     /// Scroll so the cursor's row is at the top, middle or bottom: 0, 1 or 2.
     Place(usize),
+    /// `w`, `b` or `e`: to the next word, back to one, to the end of one.
+    Word(char),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -78,6 +80,7 @@ impl Window {
             }
             Motion::Screen(at) => self.row = (self.top + below * at / 2).min(last_row),
             Motion::Place(at) => self.top = self.row.saturating_sub(below * at / 2),
+            Motion::Word(kind) => (self.row, self.col) = word(buffer, (self.row, self.col), kind),
         }
         self.sync(buffer);
     }
@@ -101,6 +104,58 @@ impl Window {
             self.top = self.row + 1 - height;
         }
     }
+}
+
+/// Where `w`, `b` or `e` go from `at`, words being as vim has them: runs of
+/// letters, digits and `_`, or of other marks; an empty line is one too.
+fn word(buffer: &Buffer, at: (usize, usize), kind: char) -> (usize, usize) {
+    let last = buffer.line_count().saturating_sub(1);
+    let mut line = (at.0, Vec::new());
+    // What a place holds: 0 blank (a line's end too), 1 a word's letter,
+    // 2 another mark, 3 an empty line.
+    let mut class = |(row, col): (usize, usize)| {
+        if line.0 != row || line.1.is_empty() {
+            line = (row, buffer.line_text(row).chars().collect());
+        }
+        match line.1.get(col) {
+            None if col == 0 => 3,
+            None => 0,
+            Some(c) if c.is_whitespace() => 0,
+            Some(c) if c.is_alphanumeric() || *c == '_' => 1,
+            Some(_) => 2,
+        }
+    };
+    let width = |row| buffer.line_text(row).chars().count();
+    let step = |(row, col): (usize, usize), on: bool| match on {
+        true if col < width(row) => Some((row, col + 1)),
+        true => (row < last).then(|| (row + 1, 0)),
+        false if col > 0 => Some((row, col - 1)),
+        false => row.checked_sub(1).map(|row| (row, width(row))),
+    };
+    let (on, mut at) = (kind != 'b', at);
+    let start = class(at);
+    // `w` first leaves the word it is in; `b` and `e` first move off it.
+    if kind == 'w' {
+        while start != 0 && class(at) == start {
+            let Some(next) = step(at, true) else {
+                return at;
+            };
+            at = next;
+        }
+    } else if let Some(next) = step(at, on) {
+        at = next;
+    }
+    while class(at) == 0 {
+        let Some(next) = step(at, on) else { return at };
+        at = next;
+    }
+    if kind != 'w' {
+        let here = class(at);
+        while let Some(next) = step(at, on).filter(|&next| class(next) == here && here != 3) {
+            at = next;
+        }
+    }
+    at
 }
 
 /// The side column is on the right, one blank column away. Left of it the

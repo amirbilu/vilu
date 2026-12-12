@@ -1,20 +1,17 @@
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Padding, Paragraph},
 };
 
 use crate::{
-    app::{App, ESCAPE, Side},
+    app::{App, Side},
     prompt::Prompt,
-    theme::{ACTIVE_TAB, BAR, DELETED, DIVIDER, INACTIVE_TAB, SELECTION},
+    theme::{ACTIVE_TAB, ADDED, BAR, CHANGES, DELETED, DIVIDER, INACTIVE_TAB, SELECTION, VISUAL},
     window::{MAIN, SIDE, TOP},
 };
-
-/// What vim shows while the keys go to a terminal.
-const TERMINAL: &str = "-- TERMINAL --";
 
 pub fn draw(frame: &mut Frame, app: &App) {
     for (at, window) in app.windows.iter().enumerate() {
@@ -31,11 +28,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 let style = Style::new().fg(DIVIDER);
                 frame.buffer_mut().set_string(outer.x - 1, y, "│", style);
             }
-            // Under the list, after a blank row, the key that shows the other
+            // Under the list, after a blank row, the command that shows the other
             // view; a list that fills the column leaves it the bottom row.
             let (key, name) = match app.side {
-                Side::Changes => ("f", " files"),
-                Side::Files => ("c", " changes"),
+                Side::Changes => (":", "files"),
+                Side::Files => (":", "changes"),
             };
             let hint = Line::from(vec![
                 Span::styled(key, Style::new().fg(ACTIVE_TAB)),
@@ -58,15 +55,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     .set_style(rect, Style::new().bg(SELECTION));
             }
         }
-        // While keys go to the agent, as vim says it, at the far end of the
-        // tab row when the tabs leave it room.
-        if at == TOP && app.input_shell().is_some() && app.line.is_none() {
+        // The mode, at the far end of the tab row when the tabs leave it room.
+        if at == TOP
+            && let Some((mode, color)) = mode(app)
+        {
             let tabs = Line::from(buffer.line_text(0)).width() as u16;
-            let width = TERMINAL.len() as u16 + 1;
+            let width = mode.len() as u16;
             if tabs + 2 + width <= area.width {
-                let style = Style::new().fg(INACTIVE_TAB).bold();
+                let style = Style::new().fg(BAR).bg(color).bold();
                 let x = area.right() - width;
-                frame.buffer_mut().set_string(x, area.y, TERMINAL, style);
+                frame.buffer_mut().set_string(x, area.y, mode, style);
             }
         }
     }
@@ -86,8 +84,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
         let row = Rect { width, ..bottom };
         frame.render_widget(Clear, row);
         let hint = Line::from(vec![
-            Span::styled("-- VISUAL LINE --", Style::new().bold()),
-            Span::styled("  > ", Style::new().fg(ACTIVE_TAB)),
+            Span::styled("y ", Style::new().fg(ACTIVE_TAB)),
+            Span::styled("yank, then ", Style::new().fg(DIVIDER)),
+            Span::styled("p ", Style::new().fg(ACTIVE_TAB)),
             Span::styled("to the agent", Style::new().fg(DIVIDER)),
             Span::styled("  Esc ", Style::new().fg(ACTIVE_TAB)),
             Span::styled("stop", Style::new().fg(DIVIDER)),
@@ -101,9 +100,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
         frame.render_widget(Paragraph::new(format!("{kind}{text}")), bottom);
     }
 
-    if app.escape_pending() {
+    if let Some(hint) = app.pending_mark() {
         let mark = Style::new().fg(BAR).bg(ACTIVE_TAB).bold();
-        let hint = format!(" ^{ESCAPE} ");
         frame
             .buffer_mut()
             .set_stringn(bottom.x, bottom.y, hint, bottom.width as usize, mark);
@@ -121,6 +119,19 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(position) = position {
         frame.set_cursor_position(position);
     }
+}
+
+/// The mode, as vim names its own, in a color of its own: `AGENT` is its
+/// `TERMINAL`, where keys go to the agent. None while the box for a new
+/// session is open.
+fn mode(app: &App) -> Option<(&'static str, Color)> {
+    Some(match () {
+        _ if app.prompt.is_some() => return None,
+        _ if app.line.is_some() => (" COMMAND ", CHANGES),
+        _ if app.input_shell().is_some() => (" AGENT ", ADDED),
+        _ if app.selection().is_some() => (" VISUAL LINE ", VISUAL),
+        _ => (" NORMAL ", ACTIVE_TAB),
+    })
 }
 
 /// Draw the prompt as a box floating over the main window: the path, and
@@ -220,7 +231,7 @@ fn cursor(app: &App) -> Option<Position> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::app;
+    use crate::app::{ESCAPE, tests::app};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -260,7 +271,7 @@ mod tests {
     fn draws_each_window_with_the_terminal_cursor() {
         let (shell, tree, tabs, mut terminal) = render(&app(OUTPUT));
         // While typing, vim's word for it ends the tab row.
-        assert_eq!(tabs, format!(" 1 shell │ +{:>35}", "-- TERMINAL --"));
+        assert_eq!(tabs, format!(" 1 shell │ +{:>35}", " AGENT"));
         assert_eq!(shell, ["$ echo hi", "hi", "$", ""]);
         // The tree starts beside the tabs, inset by a cell on the left.
         assert_eq!(
@@ -271,13 +282,15 @@ mod tests {
         let buffer = terminal.backend().buffer();
         // Under the tree, the key that shows the changes in its place.
         let hint: String = (49..80).map(|x| buffer[(x, 4)].symbol()).collect();
-        assert_eq!(hint.trim_end(), " c changes");
+        assert_eq!(hint.trim_end(), " :changes");
         // A divider runs down the column between the main window and the tree.
         for y in 0..5 {
             assert_eq!(buffer[(48, y)].bg, BAR);
             assert_eq!(buffer[(79, y)].bg, BAR);
-            // The main window is not shaded; the tab row above it is.
-            assert_eq!(buffer[(47, y)].bg == BAR, y == 0);
+            // The main window is not shaded; the tab row above it is, and
+            // the mode at its end is in a color of its own.
+            assert_eq!(buffer[(30, y)].bg == BAR, y == 0);
+            assert_eq!(buffer[(47, y)].bg == ADDED, y == 0);
             assert_eq!(
                 (buffer[(48, y)].symbol(), buffer[(48, y)].fg),
                 ("│", DIVIDER)
@@ -322,7 +335,7 @@ mod tests {
         };
         assert_eq!(bottom(&app), "");
         keys(&mut app, "^");
-        assert_eq!(bottom(&app), " ^\\");
+        assert_eq!(bottom(&app), " ^W");
         keys(&mut app, "l");
         assert_eq!(bottom(&app), "");
 
@@ -331,12 +344,29 @@ mod tests {
     }
 
     #[test]
-    fn out_of_typing_the_tab_row_no_longer_says_terminal() {
+    fn the_tab_row_ends_with_the_mode() {
         let mut app = app(OUTPUT);
+        let mode = |app: &App| {
+            render(app)
+                .2
+                .rsplit("  ")
+                .next()
+                .unwrap()
+                .trim()
+                .to_string()
+        };
         keys(&mut app, "^N");
-        assert_eq!(render(&app).2, " 1 shell │ +");
+        assert_eq!(mode(&app), "NORMAL");
+        keys(&mut app, "V");
+        assert_eq!(mode(&app), "VISUAL LINE");
+        keys(&mut app, ":");
+        assert_eq!(mode(&app), "COMMAND");
+        // Esc gives up the command, then the selection; `i` types again.
+        for _ in 0..2 {
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        }
         keys(&mut app, "i");
-        assert!(render(&app).2.ends_with("-- TERMINAL --"));
+        assert_eq!(mode(&app), "AGENT");
     }
 
     #[test]

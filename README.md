@@ -30,9 +30,9 @@ Just `git` and the agent you were going to run anyway.
   `main`, committed or not.
 - **Side-by-side diffs.** Before on the left, now on the right, syntax
   highlighted, and keeping up while the agent is still editing.
-- **Point, then ask.** Pick lines in a diff or a file with `V`, press `>`, and
-  the agent's prompt has `@tally.py#L3-5` in it, waiting for what you want
-  done with them.
+- **Point, then ask.** Pick lines in a diff or a file with `V`, yank them with
+  `y` and put them with `p`: the agent's prompt has `@tally.py#L3-5` in it,
+  waiting for what you want done with them.
 - **Files.** The directory tree, one key away. Pick a file and read it without
   leaving the session.
 - **One set of keys.** The agent's scrollback, the tree, the changes, a diff:
@@ -74,21 +74,26 @@ are remembered per directory, under `~/.local/state/vilu/` (or
 
 ## Keys
 
-vim's own, as it has them for a terminal in a window. While you type to the
-agent, the tab row says `-- TERMINAL --` and every key goes to the agent, but
-`Ctrl-\`: the key after it is for vilu, as `Ctrl-w` is in vim. Press it twice
-to send a real `Ctrl-\` through.
+vim's own, as it has them for a terminal in a window. The end of the tab row
+says which mode you are in, each in a color of its own: `AGENT`, `NORMAL`,
+`VISUAL LINE` or `COMMAND`. In `AGENT` every key goes to the agent but these:
 
-| While typing, after `Ctrl-\` |                                       |
-| ---------------------------- | ------------------------------------- |
-| `Ctrl-n` or `N`              | stop typing: Normal mode, to read     |
-| `h` `j` `k` `l` `w`          | to the window that way, the next one  |
-| `gt` `gT`                    | next, previous session                |
-| `:`                          | a command, as below                   |
+| While typing                 |                                            |
+| ---------------------------- | ------------------------------------------ |
+| `jk` or `Ctrl-\ Ctrl-n`      | stop typing: Normal mode, to read          |
+| `Ctrl-w` then `h j k l w`    | to the window that way, the next one       |
+| `Ctrl-w` then `N` `:` `gt`   | Normal mode, a command, the next session   |
+| `Ctrl-w ""`                  | put what was yanked                        |
+| `Ctrl-w .`                   | send a real `Ctrl-w` (delete a word)       |
+
+`jk` is as many map it in vim: a `j` with no `k` right after it goes through
+a moment later. `Esc` is the agent's, as it is the program's in vim's
+terminal: it is how you stop Claude Code mid-task.
 
 | In Normal mode               |                                              |
 | ---------------------------- | -------------------------------------------- |
 | `h` `j` `k` `l` `0` `$`      | move                                         |
+| `w` `b` `e`                  | next word, back a word, end of the word      |
 | `gg` `G` `5j` `42G` `50%`    | top, bottom; a number first: how many, which |
 | `Ctrl-d` `Ctrl-u`            | half a page down, up                         |
 | `Ctrl-f` `Ctrl-b`            | a page down, up                              |
@@ -99,26 +104,29 @@ to send a real `Ctrl-\` through.
 | `Ctrl-w` then `h j k l w`    | to another window                            |
 | `gt` `gT` `3gt`              | next, previous, third session                |
 | `i` or `a`                   | back to typing                               |
-| `Enter` or `o`               | open the file, diff or tab under the cursor  |
-| `q` or `ZZ`                  | close the file or diff, or stop reading      |
-| `V` then `>`                 | pick lines, send them to the agent           |
-| `e`                          | edit the file in `$EDITOR`, at that line     |
-| `f` `c`                      | in the side column: files, changes           |
-| `-` `s`                      | in the files: parent folder; session there   |
+| `Enter`                      | open the file, diff or tab under the cursor  |
+| `ZZ`                         | the same as `:q`                             |
+| `V` then `y`                 | pick lines and yank them; `Esc` gives up     |
+| `yy`                         | yank the cursor's line                       |
+| `p`                          | put what was yanked into the agent's prompt  |
+| `-`                          | in the files: the parent folder              |
 
-| Commands             |                                                 |
-| -------------------- | ----------------------------------------------- |
-| `:tabnew`            | new session, in a folder you pick               |
-| `:tabnew src`        | new session in that folder                      |
-| `:tabn` `:tabp`      | next, previous session                          |
-| `:tabc`              | end the session                                 |
-| `:q`                 | close the file or diff                          |
-| `:qa`                | quit vilu; the sessions come back next time     |
-| `:42`                | go to a line                                    |
+| Commands            |                                                       |
+| ------------------- | ----------------------------------------------------- |
+| `:tabnew`           | new session, in a folder you pick                     |
+| `:tabnew src`       | new session in that folder                            |
+| `:tabn` `:tabp`     | next, previous session                                |
+| `:tabc`             | end the session                                       |
+| `:q`                | close the file or diff; with none open, quit vilu     |
+| `:qa`               | quit vilu; the sessions come back next time           |
+| `:e` `:e path`      | edit this file in `$EDITOR`, at the line; or that one |
+| `:files` `:changes` | show the files or the changes beside                  |
+| `:42`               | go to a line                                          |
 
-`:tabnew` opens a box that lists the folders matching what you type. `Ctrl-j`
-and `Ctrl-k` pick one, `Ctrl-l` or `Tab` steps in, `Ctrl-h` steps back out,
-`Enter` starts the session there and `Esc` gives up.
+`:tabnew` opens a box that lists the folders matching what you type, starting
+from the one under the cursor when you are in the files. `Ctrl-j` and `Ctrl-k`
+pick one, `Ctrl-l` or `Tab` steps in, `Ctrl-h` steps back out, `Enter` starts
+the session there and `Esc` gives up.
 
 ## Under the hood
 

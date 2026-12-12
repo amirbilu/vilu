@@ -137,6 +137,14 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 Some(Err(err)) => return Err(err),
                 None => break,
             },
+            // A `j` no `k` came after goes to the agent after all.
+            _ = tokio::time::sleep_until(app.j_due().unwrap_or_else(std::time::Instant::now).into()),
+                if app.j_due().is_some() => {
+                let bytes = app.send_j();
+                if let Some(shell) = app.input_shell() {
+                    shell.write(bytes);
+                }
+            }
             _ = tick.tick() => {
                 soon = false;
                 if std::mem::take(&mut rewatch) {
