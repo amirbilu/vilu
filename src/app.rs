@@ -92,6 +92,9 @@ pub struct App {
     pending: Option<Pending>,
     /// The question of where a new session starts, while it is being asked.
     pub prompt: Option<Prompt>,
+    /// A file to open in the user's editor, and the line to open it at,
+    /// until the main loop hands the screen over to it.
+    pub edit: Option<(PathBuf, usize)>,
     /// The directory vilu was started in. Tabs elsewhere say where they are.
     home: PathBuf,
     /// What a new session runs. Empty when the user's shell stands in for it.
@@ -238,6 +241,7 @@ impl App {
             should_quit: false,
             pending: None,
             prompt: None,
+            edit: None,
             command,
             events,
             next_terminal: terminal + 1,
@@ -515,6 +519,7 @@ impl App {
             KeyCode::Char('q') => self.close_view(),
             KeyCode::Char('-') => self.tree_up(),
             KeyCode::Char('s') => self.session_under_cursor(),
+            KeyCode::Char('e') => self.edit_under_cursor(),
             // In the side column: the files, or the changes.
             KeyCode::Char('f') if self.focus == SIDE => self.show_in_side(Side::Files),
             KeyCode::Char('c') if self.focus == SIDE => self.show_in_side(Side::Changes),
@@ -614,6 +619,38 @@ impl App {
         };
         if let Some(dir) = dir.map(Path::to_path_buf) {
             self.new_session_in(dir);
+        }
+    }
+
+    /// Ask for the file under the cursor to be opened in the user's editor:
+    /// in a file or diff at the cursor's line, from a list at its top.
+    fn edit_under_cursor(&mut self) {
+        let row = self.windows[self.focus].row;
+        let target = match (self.focus, &self.view) {
+            (MAIN, Some(View::File(file))) => Some((file.path().to_path_buf(), row + 1)),
+            (MAIN, Some(View::Diff(diff, root))) => {
+                Some((root.join(&diff.file.path), diff.line_at(row)))
+            }
+            (SIDE, _) if self.in_files() => self
+                .tree
+                .entry(row)
+                .filter(|entry| !entry.is_dir)
+                .map(|entry| (entry.path.clone(), 1)),
+            (SIDE, _) => {
+                let root = self.changes.git.as_ref().map(|git| &git.root);
+                let change = self.changes.change(row);
+                root.zip(change)
+                    .map(|(root, change)| (root.join(&change.path), 1))
+            }
+            _ => None,
+        };
+        match target {
+            // A file that was deleted has nothing to edit.
+            Some((path, _)) if !path.is_file() => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.message = format!("{name} is not there to edit");
+            }
+            target => self.edit = target,
         }
     }
 
@@ -1200,6 +1237,32 @@ pub mod tests {
         prefix(&mut app, "h");
         assert_eq!(app.mode(), Mode::Terminal);
         assert_eq!(feed(&mut app, "x"), b"x");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn e_asks_for_the_file_under_the_cursor_in_the_editor() {
+        let root = tree::tests::fixture("app-edit");
+        let mut app = app_in(root.clone());
+        // From the tree, a file opens at its top, and a folder not at all.
+        prefix(&mut app, "l");
+        feed(&mut app, "Ge");
+        assert_eq!(app.edit.take(), Some((root.join("a.txt"), 1)));
+        feed(&mut app, "gge");
+        assert_eq!(app.edit, None);
+
+        // From a file being read, at the cursor's line.
+        feed(&mut app, "G\n");
+        prefix(&mut app, "h");
+        feed(&mut app, "je");
+        assert_eq!(app.edit.take(), Some((root.join("a.txt"), 2)));
+
+        // A file that is gone is said to be.
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        feed(&mut app, "e");
+        assert_eq!(app.edit, None);
+        assert_eq!(app.message, "a.txt is not there to edit");
 
         std::fs::remove_dir_all(&root).unwrap();
     }

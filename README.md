@@ -102,6 +102,7 @@ Press it twice to send a real `Ctrl-b` through.
 | `f` `c`                              | in the side column: files, changes          |
 | `-`                                  | in the files: up to the parent folder       |
 | `s`                                  | in the files: new session in that folder    |
+| `e`                                  | edit the file in `$EDITOR`, at that line    |
 
 `Ctrl-b C` opens a box that lists the folders matching what you type. `Ctrl-j`
 and `Ctrl-k` pick one, `Ctrl-l` or `Tab` steps in, `Ctrl-h` steps back out,

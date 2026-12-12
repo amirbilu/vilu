@@ -19,16 +19,18 @@ mod window;
 use std::{
     io,
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
 use crossterm::{
-    cursor::SetCursorStyle,
+    cursor::{SetCursorStyle, Show},
     event::{DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind},
     execute,
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use futures_util::StreamExt;
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, Terminal, backend::CrosstermBackend};
 use tokio::time::{MissedTickBehavior, interval};
 
 use app::{App, Mode};
@@ -94,6 +96,16 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let (mut git_busy, mut git_age) = (false, 4);
 
     while !app.should_quit {
+        if let Some((path, line)) = app.edit.take() {
+            // The editor has the terminal to itself until it exits. vilu
+            // stops reading keys meanwhile, and the sessions carry on unseen.
+            drop(events);
+            if let Err(err) = edit(terminal, &path, line) {
+                app.message = err;
+            }
+            events = EventStream::new();
+            shown_mode = None;
+        }
         app.set_area(terminal.size()?.into());
         // The cursor's shape is the only sign of the mode: a block outside Terminal mode.
         if shown_mode != Some(app.mode()) {
@@ -210,6 +222,55 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     }
     persist(&mut app, state_file.as_deref(), &mut saved);
     Ok(())
+}
+
+/// Hand the terminal to the user's editor, open at `line` of `path`, and take
+/// it back when the editor exits. `+line` is how vi, vim, nvim, nano, emacs
+/// and helix are told the line.
+fn edit(terminal: &mut DefaultTerminal, path: &Path, line: usize) -> Result<(), String> {
+    // $VISUAL or $EDITOR, or else the first of the usual ones there is.
+    let chosen = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|editor| !editor.trim().is_empty());
+    let editors = match &chosen {
+        Some(editor) => vec![editor.as_str()],
+        None => vec!["nvim", "vim", "vi", "nano"],
+    };
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        SetCursorStyle::DefaultUserShape,
+        LeaveAlternateScreen,
+        Show
+    );
+    let _ = disable_raw_mode();
+    let mut result = Err("No editor found: set $EDITOR".to_string());
+    for editor in editors {
+        let mut words = editor.split_whitespace();
+        let program = words.next().unwrap_or_default();
+        let status = Command::new(program)
+            .args(words)
+            .arg(format!("+{line}"))
+            .arg(path)
+            .status();
+        result = match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{program} ended with {status}")),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && chosen.is_none() => continue,
+            Err(err) => Err(format!("Cannot run {program}: {err}")),
+        };
+        break;
+    }
+    let _ = enable_raw_mode();
+    let _ = execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste);
+    // A new terminal knows nothing of what was on screen, so it draws all of
+    // it. `clear` would ask the terminal where its cursor is, and give up
+    // without redrawing when the answer does not come.
+    if let Ok(fresh) = Terminal::new(CrosstermBackend::new(io::stdout())) {
+        *terminal = fresh;
+    }
+    result
 }
 
 /// Save the open tabs if they differ from what is `saved`.

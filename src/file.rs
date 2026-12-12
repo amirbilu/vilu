@@ -50,6 +50,10 @@ impl File {
             .flatten()
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn line_count(&self) -> usize {
         self.lines.len().max(1)
     }
