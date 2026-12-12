@@ -904,7 +904,7 @@ impl App {
 
     fn new_session_in(&mut self, dir: PathBuf) {
         let size = size_of(self.windows[MAIN].area);
-        let plan = Saved::fresh(&self.command, dir.clone());
+        let plan = Saved::fresh(&state::unpicked(&self.command), dir.clone());
         let args = state::launch(&self.command, &plan);
         let events = self.events.clone();
         match Shell::spawn(self.next_terminal, size, &args, Some(dir), events) {
