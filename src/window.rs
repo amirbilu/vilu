@@ -12,16 +12,11 @@ const SIDE_WIDTH: u16 = 31;
 /// Below this screen width, the side column is hidden.
 const MIN_WIDTH_FOR_SIDE: u16 = 60;
 
-/// Where on the screen a window goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
-    /// One row across the top.
-    Top,
-    /// The large area where sessions and files open.
-    Main,
-    /// The column on the right.
-    Side,
-}
+/// The windows there are: the large one where sessions and files open, the
+/// column on the right, and the row of tabs across the top.
+pub const MAIN: usize = 0;
+pub const SIDE: usize = 1;
+pub const TOP: usize = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Motion {
@@ -35,7 +30,7 @@ pub enum Motion {
     Last,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Window {
     /// Cursor row in the buffer and display column in that row.
     pub row: usize,
@@ -46,24 +41,11 @@ pub struct Window {
     pub area: Rect,
     /// The window's whole share of the screen: `area` plus any padding.
     pub outer: Rect,
-    pub place: Place,
     /// Keys go to the terminal in this window, and the view follows its output.
     pub insert: bool,
 }
 
 impl Window {
-    pub fn new(place: Place) -> Window {
-        Window {
-            row: 0,
-            col: 0,
-            top: 0,
-            area: Rect::default(),
-            outer: Rect::default(),
-            place,
-            insert: false,
-        }
-    }
-
     pub fn is_visible(&self) -> bool {
         !self.area.is_empty()
     }
@@ -106,7 +88,7 @@ impl Window {
 
 /// The side column is on the right, one blank column away. Left of it the
 /// tabs get the top row and the main window the rest.
-pub fn layout(area: Rect, windows: &mut [Window]) {
+pub fn layout(area: Rect, windows: &mut [Window; 3]) {
     let (left, side) = if area.width >= MIN_WIDTH_FOR_SIDE {
         let [left, side] = Layout::horizontal([Constraint::Min(0), Constraint::Length(SIDE_WIDTH)])
             .spacing(1)
@@ -119,25 +101,16 @@ pub fn layout(area: Rect, windows: &mut [Window]) {
     let [top, main] =
         Layout::vertical([Constraint::Length(tabs_height), Constraint::Min(0)]).areas(left);
 
-    for window in windows {
-        window.outer = match window.place {
-            Place::Top => top,
-            Place::Main => main,
-            Place::Side => side,
-        };
-        window.area = match window.place {
-            // The side column keeps a blank cell on the left and right, and
-            // its bottom row for a hint.
-            Place::Side => {
-                let inner = side.inner(Margin::new(1, 0));
-                Rect {
-                    height: inner.height.saturating_sub(1),
-                    ..inner
-                }
-            }
-            _ => window.outer,
-        };
+    for (at, outer) in [(MAIN, main), (SIDE, side), (TOP, top)] {
+        (windows[at].outer, windows[at].area) = (outer, outer);
     }
+    // The side column keeps a blank cell on the left and right, and its
+    // bottom row for a hint.
+    let inner = side.inner(Margin::new(1, 0));
+    windows[SIDE].area = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
 }
 
 #[cfg(test)]
@@ -150,8 +123,10 @@ mod tests {
         // Rows: "/srv/project", "src/", "  main.rs", "Cargo.toml".
         let tree = tree::tests::sample();
         let buffer = Buffer::Tree(&tree);
-        let mut window = Window::new(Place::Main);
-        window.area = Rect::new(0, 0, 20, 10);
+        let mut window = Window {
+            area: Rect::new(0, 0, 20, 10),
+            ..Window::default()
+        };
 
         window.apply(Motion::Down(1), &buffer);
         window.apply(Motion::LineEnd, &buffer);
@@ -171,8 +146,10 @@ mod tests {
     fn view_scrolls_to_keep_the_cursor_visible() {
         let tree = tree::tests::sample();
         let buffer = Buffer::Tree(&tree);
-        let mut window = Window::new(Place::Main);
-        window.area = Rect::new(0, 0, 20, 2);
+        let mut window = Window {
+            area: Rect::new(0, 0, 20, 2),
+            ..Window::default()
+        };
 
         window.apply(Motion::Last, &buffer);
         assert_eq!(window.top, 2);
@@ -184,11 +161,7 @@ mod tests {
 
     #[test]
     fn layout_places_the_tabs_the_main_window_and_the_side_column() {
-        let mut windows = [
-            Window::new(Place::Main),
-            Window::new(Place::Side),
-            Window::new(Place::Top),
-        ];
+        let mut windows = [Window::default(); 3];
         layout(Rect::new(0, 0, 100, 20), &mut windows);
         assert_eq!(windows[2].area, Rect::new(0, 0, 68, 1));
         assert_eq!(windows[0].area, Rect::new(0, 1, 68, 19));

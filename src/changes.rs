@@ -76,11 +76,7 @@ impl Changes {
 
     pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
         let bold = Style::new().add_modifier(Modifier::BOLD);
-        for y in 0..area.height {
-            let row = top + y as usize;
-            if row >= self.line_count() {
-                break;
-            }
+        for (y, row) in (0..area.height).zip(top..self.line_count()) {
             let line = match self.change(row) {
                 None if row == 0 => {
                     let [project, branch] = self.heading();

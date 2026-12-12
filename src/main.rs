@@ -172,7 +172,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                     watch = root.as_deref().and_then(|root| Watch::new(root, fs_changes.clone()));
                     watched = root;
                 }
-                app.set_status(git);
+                app.changes.git = git;
                 if let Some(diff) = diff {
                     app.set_diff(diff);
                 }

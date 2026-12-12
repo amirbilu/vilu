@@ -16,7 +16,7 @@ went looking for there and didn't find. Completely vibe coded.
 
 Keep it simple, keep it short, depend on nothing.
 
-One binary, and only about 3,300 lines of Rust behind it, tests not counted.
+One binary, and only about 3,200 lines of Rust behind it, tests not counted.
 No server in the background, no tmux underneath, no plugins, no config file.
 Just `git` and the agent you were going to run anyway.
 

@@ -90,14 +90,14 @@ impl Shell {
     pub fn spawn(
         id: usize,
         size: Size,
-        command: Option<&[String]>,
+        command: &[String],
         cwd: Option<PathBuf>,
         events: Events,
     ) -> io::Result<Shell> {
         let proxy = Proxy { id, events };
         let options = tty::Options {
             shell: command
-                .and_then(<[String]>::split_first)
+                .split_first()
                 .map(|(program, args)| tty::Shell::new(program.clone(), args.to_vec())),
             working_directory: cwd,
             env: HashMap::from([

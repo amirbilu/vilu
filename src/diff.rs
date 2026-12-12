@@ -111,11 +111,7 @@ impl Diff {
         let half = area.width.saturating_sub(1) / 2;
         let middle = area.x + half;
 
-        for y in 0..area.height {
-            let row = top + y as usize;
-            if row >= self.line_count() {
-                break;
-            }
+        for (y, row) in (0..area.height).zip(top..self.line_count()) {
             let y = area.y + y;
             let lines = match row.checked_sub(1).map(|row| &self.rows[row]) {
                 None => {

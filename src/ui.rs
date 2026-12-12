@@ -10,7 +10,7 @@ use crate::{
     app::{App, PREFIX, Side},
     prompt::Prompt,
     theme::{ACTIVE_TAB, BAR, DELETED, DIVIDER, INACTIVE_TAB},
-    window::Place,
+    window::{MAIN, SIDE},
 };
 
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -19,7 +19,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             continue;
         };
         let (area, outer) = (window.area, window.outer);
-        if window.place == Place::Side {
+        if at == SIDE {
             // The side column is shaded like the tab bar, with a thin line
             // down the blank column on its left.
             let column = Rect::new(outer.x - 1, outer.y, outer.width + 1, outer.height);
@@ -76,11 +76,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 /// under it the directories it could go on to. Returns where its cursor
 /// is: after the path.
 fn draw_prompt(frame: &mut Frame, app: &App, prompt: &Prompt) -> Position {
-    let main = app
-        .windows
-        .iter()
-        .find(|window| window.place == Place::Main);
-    let area = main.map_or(frame.area(), |window| window.area);
+    let area = app.windows[MAIN].area;
     let width = area.width.min(64.max(area.width / 2));
     let height = area.height.min(12);
     let outer = Rect::new(

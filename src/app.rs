@@ -18,25 +18,20 @@ use crate::{
     changes::Changes,
     diff::Diff,
     file::File,
-    git::{self, Change, Git},
+    git::{self, Change},
     keys,
     prompt::Prompt,
     sessions::{self, Sessions, Tab},
     shell::{Events, Shell, Size},
     state::{self, Saved, State},
     tree::Tree,
-    window::{self, Motion, Place, Window},
+    window::{self, MAIN, Motion, SIDE, TOP, Window},
 };
 
 /// Pressed with Ctrl, this starts a command, as in tmux.
 pub const PREFIX: char = 'b';
 /// How long the prefix key waits for the key after it.
 const PREFIX_WAIT: Duration = Duration::from_secs(1);
-
-/// The windows: the main one, the side column and the tab row.
-pub const MAIN: usize = 0;
-pub const SIDE: usize = 1;
-pub const TOP: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -61,7 +56,8 @@ struct Session {
 /// What the main window shows in the session's place.
 pub enum View {
     File(File),
-    Diff(Diff),
+    /// A diff, and the repository it is a diff in.
+    Diff(Diff, PathBuf),
 }
 
 /// Which of its two lists the side column shows.
@@ -79,7 +75,8 @@ pub struct App {
     /// The file or diff that the main window shows in the session's place.
     pub view: Option<View>,
     pub tree: Tree,
-    changes: Changes,
+    /// The changes in the repository the current session is in.
+    pub changes: Changes,
     /// The tab row, which `sync` keeps in step with the sessions.
     tabs: Sessions,
     pub side: Side,
@@ -97,8 +94,8 @@ pub struct App {
     pub prompt: Option<Prompt>,
     /// The directory vilu was started in. Tabs elsewhere say where they are.
     home: PathBuf,
-    /// What a new session runs, or `None` when the user's shell stands in for it.
-    command: Option<Vec<String>>,
+    /// What a new session runs. Empty when the user's shell stands in for it.
+    command: Vec<String>,
     /// Where terminals send their events, and the id for the next terminal.
     events: Events,
     next_terminal: usize,
@@ -121,16 +118,24 @@ impl App {
         let start = |terminal: usize, plan: &Saved| {
             let args = state::launch(command, plan);
             let dir = Some(plan.dir.clone());
-            Shell::spawn(terminal, size, Some(&args), dir, events.clone())
+            Shell::spawn(terminal, size, &args, dir, events.clone())
         };
 
         let saved = saved.filter(|saved| saved.command == command);
         let current = saved.as_ref().map_or(0, |saved| saved.current);
         let mut started = Vec::new();
-        let mut lost = 0;
-        for plan in saved.map(|saved| saved.sessions).unwrap_or_default() {
+        // The terminal of the session that was showing, if it reopens: the
+        // ones before it that do not leave it earlier in the row.
+        let (mut lost, mut showing) = (0, 0);
+        let plans = saved.map(|saved| saved.sessions).unwrap_or_default();
+        for (at, plan) in plans.into_iter().enumerate() {
             match start(started.len(), &plan) {
-                Ok(shell) => started.push((shell, plan)),
+                Ok(shell) => {
+                    if at == current {
+                        showing = started.len();
+                    }
+                    started.push((shell, plan));
+                }
                 Err(_) => lost += 1,
             }
         }
@@ -139,15 +144,15 @@ impl App {
             1 => "1 saved session could not be reopened.".into(),
             n => format!("{n} saved sessions could not be reopened."),
         };
-        let mut session_command = Some(command.to_vec());
+        let mut session_command = command.to_vec();
         if started.is_empty() {
             let plan = Saved::fresh(command, here.clone());
             match start(0, &plan) {
                 Ok(shell) => started.push((shell, plan)),
                 Err(err) => {
-                    let shell = Shell::spawn(0, size, None, None, events.clone())?;
+                    let shell = Shell::spawn(0, size, &[], None, events.clone())?;
                     message = format!("{err}. Started your shell instead.");
-                    session_command = None;
+                    session_command.clear();
                     started.push((shell, Saved::fresh(&[], here.clone())));
                 }
             }
@@ -161,8 +166,7 @@ impl App {
         for (shell, plan) in started {
             app.add_session(shell, plan);
         }
-        let terminals = app.session_terminals();
-        app.show_session(terminals[current.min(terminals.len() - 1)]);
+        app.show_session(showing);
         // The tree lists where the current session is now.
         if let Some(cwd) = app.shell().and_then(Shell::cwd)
             && app.tree.root != cwd
@@ -176,9 +180,11 @@ impl App {
     /// The open tabs, to reopen next time. Nothing is saved when the session
     /// command could not be started and a shell stands in for it.
     pub fn state(&mut self) -> Option<State> {
-        let command = self.command.clone()?;
+        if self.command.is_empty() {
+            return None;
+        }
         let mut state = State {
-            command,
+            command: self.command.clone(),
             ..State::default()
         };
         for Session { shell, saved } in &mut self.sessions {
@@ -212,7 +218,7 @@ impl App {
         tree: Tree,
         windows: [Window; 3],
         events: Events,
-        command: Option<Vec<String>>,
+        command: Vec<String>,
     ) -> App {
         let terminal = shell.id;
         let mut app = App {
@@ -341,7 +347,7 @@ impl App {
     pub fn shown(&self, window: usize) -> Option<Buffer<'_>> {
         Some(match (window, &self.view, self.side) {
             (MAIN, Some(View::File(file)), _) => Buffer::File(file),
-            (MAIN, Some(View::Diff(diff)), _) => Buffer::Diff(diff),
+            (MAIN, Some(View::Diff(diff, _)), _) => Buffer::Diff(diff),
             (MAIN, None, _) => Buffer::Terminal(self.shell()?),
             (SIDE, _, Side::Changes) => Buffer::Changes(&self.changes),
             (SIDE, _, Side::Files) => Buffer::Tree(&self.tree),
@@ -435,17 +441,12 @@ impl App {
     }
 
     fn on_pending(&mut self, pending: Pending, key: KeyEvent) {
-        let direction = match key.code {
-            KeyCode::Char('h') | KeyCode::Left => Some(Direction::Left),
-            KeyCode::Char('l') | KeyCode::Right => Some(Direction::Right),
-            KeyCode::Char('k') | KeyCode::Up => Some(Direction::Up),
-            KeyCode::Char('j') | KeyCode::Down => Some(Direction::Down),
-            _ => None,
-        };
-        if let (Pending::Prefix | Pending::CtrlW, Some(direction)) = (&pending, direction) {
-            return self.focus_toward(direction);
-        }
+        use KeyCode::{Char, Down, Left, Right, Up};
         match (pending, key.code) {
+            (
+                Pending::Prefix | Pending::CtrlW,
+                key @ (Char('h' | 'j' | 'k' | 'l') | Left | Right | Up | Down),
+            ) => self.focus_toward(key),
             (Pending::Prefix, KeyCode::Char('[') | KeyCode::Esc) => self.enter_normal(),
             (Pending::Prefix, KeyCode::Char('o')) | (Pending::CtrlW, KeyCode::Char('w')) => {
                 self.focus_next()
@@ -658,13 +659,10 @@ impl App {
 
     fn new_session_in(&mut self, dir: PathBuf) {
         let size = size_of(self.windows[MAIN].area);
-        let plan = Saved::fresh(self.command.as_deref().unwrap_or_default(), dir.clone());
-        let args = self
-            .command
-            .as_deref()
-            .map(|command| state::launch(command, &plan));
+        let plan = Saved::fresh(&self.command, dir.clone());
+        let args = state::launch(&self.command, &plan);
         let events = self.events.clone();
-        match Shell::spawn(self.next_terminal, size, args.as_deref(), Some(dir), events) {
+        match Shell::spawn(self.next_terminal, size, &args, Some(dir), events) {
             Ok(shell) => self.add_session(shell, plan),
             Err(err) => self.message = err.to_string(),
         }
@@ -700,7 +698,7 @@ impl App {
         let diff = Diff::new(file.clone(), git::diff(&root, &file, against.as_deref()));
         // Reading starts at the first change, wherever in the file it is.
         let start = diff.first_change();
-        self.show_view(View::Diff(diff), start);
+        self.show_view(View::Diff(diff, root), start);
     }
 
     /// Put away the file or diff being looked at, from it or from the list
@@ -713,14 +711,20 @@ impl App {
 
     /// What the diff on screen is of, to read it again: the repository, the
     /// change, the commit it is a change from, and the stamp of the lines
-    /// now shown.
+    /// now shown. Nothing when the session has left that repository.
     pub fn diff_shown(&self) -> Option<(PathBuf, Change, Option<String>, u64)> {
-        let Some(View::Diff(diff)) = &self.view else {
+        let Some(View::Diff(diff, root)) = &self.view else {
             return None;
         };
-        let git = self.changes.git.as_ref()?;
-        let (root, against) = (git.root.clone(), git.against.clone());
-        Some((root, diff.file.clone(), against, diff.stamp))
+        // Not while the session is off in another repository, where the
+        // same path would be another file.
+        let git = self.changes.git.as_ref().filter(|git| git.root == *root)?;
+        Some((
+            root.clone(),
+            diff.file.clone(),
+            git.against.clone(),
+            diff.stamp,
+        ))
     }
 
     /// Whether a diff was just opened and is waiting for its syntax colors.
@@ -731,11 +735,10 @@ impl App {
     /// Put a newer reading of the diff in its place, if it is of the file
     /// that is still open.
     pub fn set_diff(&mut self, new: Diff) {
-        if let Some(View::Diff(diff)) = &mut self.view
+        if let Some(View::Diff(diff, _)) = &mut self.view
             && diff.file == new.file
         {
             *diff = new;
-            self.sync();
         }
     }
 
@@ -758,7 +761,6 @@ impl App {
         self.reset_main(false);
         let window = &mut self.windows[MAIN];
         (window.row, window.top) = (row, row.saturating_sub(3));
-        self.sync();
     }
 
     /// Read the file on show again if it was written since.
@@ -767,7 +769,6 @@ impl App {
             && let Some(file) = file.reread()
         {
             self.view = Some(View::File(file));
-            self.sync();
         }
     }
 
@@ -787,11 +788,12 @@ impl App {
 
     /// Move focus to the window on that side of this one, if it is on screen.
     /// The side column is right of the other two, which are one above the other.
-    fn focus_toward(&mut self, direction: Direction) {
-        let to = match (self.focus, direction) {
-            (MAIN | TOP, Direction::Right) => SIDE,
-            (MAIN, Direction::Up) => TOP,
-            (TOP, Direction::Down) | (SIDE, Direction::Left) => MAIN,
+    fn focus_toward(&mut self, key: KeyCode) {
+        use KeyCode::{Char, Down, Left, Right, Up};
+        let to = match (self.focus, key) {
+            (MAIN | TOP, Char('l') | Right) => SIDE,
+            (MAIN, Char('k') | Up) => TOP,
+            (TOP, Char('j') | Down) | (SIDE, Char('h') | Left) => MAIN,
             _ => return,
         };
         if self.windows[to].is_visible() {
@@ -807,11 +809,6 @@ impl App {
         }
     }
 
-    /// Show in the list of changes the repository the current session is in.
-    pub fn set_status(&mut self, git: Option<Git>) {
-        self.changes.git = git;
-    }
-
     /// Show the changes in the side column, or else the files.
     fn show_in_side(&mut self, side: Side) {
         if self.side != side {
@@ -819,7 +816,6 @@ impl App {
             let window = &mut self.windows[SIDE];
             (window.row, window.col, window.top) = (0, 0, 0);
         }
-        self.sync();
     }
 
     fn focus_next(&mut self) {
@@ -834,18 +830,10 @@ impl App {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Direction {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
 /// The first session, focused and taking keys, beside the side column and
 /// under the session tabs.
 fn initial_windows(area: Rect) -> [Window; 3] {
-    let mut windows = [Place::Main, Place::Side, Place::Top].map(Window::new);
+    let mut windows = [Window::default(); 3];
     windows[MAIN].insert = true;
     window::layout(area, &mut windows);
     windows
@@ -870,7 +858,7 @@ fn size_of(area: Rect) -> Size {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::tree;
+    use crate::{git::Git, tree};
 
     /// An 80x5 screen: the session tabs on the top row, then four rows with a
     /// 48-column session that has printed `output` beside the sample tree.
@@ -879,7 +867,14 @@ pub mod tests {
         let shell = Shell::detached(size_of(windows[0].area), output);
         let plan = Saved::fresh(&[], "/srv/project".into());
         let events = mpsc::unbounded_channel().0;
-        let mut app = App::assemble(shell, plan, tree::tests::sample(), windows, events, None);
+        let mut app = App::assemble(
+            shell,
+            plan,
+            tree::tests::sample(),
+            windows,
+            events,
+            Vec::new(),
+        );
         // Most tests are about the files, the side column's other face.
         app.show_in_side(Side::Files);
         app
@@ -948,7 +943,7 @@ pub mod tests {
     /// user's shell.
     fn app_running_sh(root: std::path::PathBuf) -> App {
         let mut app = app_in(root.clone());
-        app.command = Some(vec!["sh".into()]);
+        app.command = vec!["sh".into()];
         app.sessions[0].saved.dir = root.clone();
         app.home = root;
         app
@@ -1011,6 +1006,27 @@ pub mod tests {
         assert!(app.prompt.is_none());
         assert_eq!(app.session_terminals().len(), 2);
         assert_eq!(feed(&mut app, "x"), b"x");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn saved_sessions_reopen_with_the_one_that_was_showing_shown() {
+        let root = std::fs::canonicalize(tree::tests::fixture("app-restore")).unwrap();
+        let command = vec!["sh".to_string()];
+        let saved = |dir: PathBuf| Saved::fresh(&command, dir);
+        let state = State {
+            command: command.clone(),
+            current: 1,
+            sessions: vec![
+                saved(root.join("b")),
+                saved(root.clone()),
+                saved(root.join("b/d")),
+            ],
+        };
+        let (app, _events) = App::new(Rect::new(0, 0, 80, 5), &command, Some(state)).unwrap();
+        assert_eq!(app.session_terminals(), [0, 1, 2]);
+        assert_eq!((app.current, dir_of(&app, app.current)), (1, root.clone()));
+        assert_eq!(app.shell().unwrap().cwd(), Some(root.clone()));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1362,14 +1378,14 @@ pub mod tests {
             status,
             path: path.into(),
         };
-        app.set_status(Some(Git {
+        app.changes.git = Some(Git {
             project: "project".into(),
             branch: "main".into(),
             root: "/srv/project".into(),
             base: None,
             against: None,
             files: vec![file('M', "a.txt"), file('?', "b.txt")],
-        }));
+        });
         prefix(&mut app, "t");
         prefix(&mut app, "l");
         feed(&mut app, "jj\n");
@@ -1391,6 +1407,12 @@ pub mod tests {
             vec!["+fresh".into(), "+lines".into()],
         ));
         assert_eq!(main_row(&app, 0).1, 3);
+
+        // A diff is not read again from another repository.
+        app.changes.git.as_mut().unwrap().root = "/srv/other".into();
+        assert_eq!(app.diff_shown(), None);
+        app.changes.git.as_mut().unwrap().root = "/srv/project".into();
+        assert!(app.diff_shown().is_some());
 
         feed(&mut app, "q");
         assert!(app.view.is_none());

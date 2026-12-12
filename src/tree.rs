@@ -105,7 +105,7 @@ impl Tree {
 
     pub fn line_text(&self, row: usize) -> String {
         if row == 0 {
-            return self.root_text();
+            return crate::prompt::shorten(&self.root);
         }
         let Some(entry) = self.entry(row) else {
             return String::new();
@@ -131,18 +131,9 @@ impl Tree {
         Some(file_icon(&entry.path))
     }
 
-    /// The root path, with the home directory shortened to `~`.
-    fn root_text(&self) -> String {
-        crate::prompt::shorten(&self.root)
-    }
-
     /// Paint buffer rows `top..` into `area`.
     pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
-        for y in 0..area.height {
-            let row = top + y as usize;
-            if row >= self.line_count() {
-                break;
-            }
+        for (y, row) in (0..area.height).zip(top..self.line_count()) {
             let text = self.line_text(row);
             let line = match self.entry(row) {
                 None => Line::styled(text, Style::new().add_modifier(Modifier::BOLD)),
