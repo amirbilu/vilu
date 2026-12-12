@@ -55,22 +55,26 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     .set_style(rect, Style::new().bg(SELECTION));
             }
         }
-        // The mode, at the far end of the tab row when the tabs leave it room.
+        // The mode, at the far end of the tab row when the tabs leave it room;
+        // before it, as vim's `showcmd` has it, a key waiting for the next.
         if at == TOP
             && let Some((mode, color)) = mode(app)
         {
             let tabs = Line::from(buffer.line_text(0)).width() as u16;
-            let width = mode.len() as u16;
+            let mark = app.pending_mark().unwrap_or_default();
+            let width = (mode.len() + mark.len() + 1) as u16;
             if tabs + 2 + width <= area.width {
-                let style = Style::new().fg(BAR).bg(color).bold();
                 let x = area.right() - width;
+                let style = Style::new().fg(ACTIVE_TAB).bold();
+                frame.buffer_mut().set_string(x, area.y, mark, style);
+                let x = area.right() - mode.len() as u16;
+                let style = Style::new().fg(BAR).bg(color).bold();
                 frame.buffer_mut().set_string(x, area.y, mode, style);
             }
         }
     }
 
-    // Messages borrow the bottom row of the screen, and a mark in its corner
-    // says the escape key is waiting for the key after it.
+    // Messages borrow the bottom row of the screen.
     let area = frame.area();
     let bottom = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
     if !app.message.is_empty() {
@@ -98,13 +102,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some((kind, text)) = &app.line {
         frame.render_widget(Clear, bottom);
         frame.render_widget(Paragraph::new(format!("{kind}{text}")), bottom);
-    }
-
-    if let Some(hint) = app.pending_mark() {
-        let mark = Style::new().fg(BAR).bg(ACTIVE_TAB).bold();
-        frame
-            .buffer_mut()
-            .set_stringn(bottom.x, bottom.y, hint, bottom.width as usize, mark);
     }
 
     // The prompt takes the cursor while it is open.
@@ -325,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bottom_row_shows_messages_and_a_mark_while_the_escape_key_waits() {
+    fn the_bottom_row_shows_messages_and_the_tab_row_a_key_that_waits() {
         let mut app = app(OUTPUT);
         let bottom = |app: &App| -> String {
             let (_, _, _, terminal) = render(app);
@@ -333,11 +330,12 @@ mod tests {
             let row: String = (0..48).map(|x| buffer[(x, 4)].symbol()).collect();
             row.trim_end().to_string()
         };
-        assert_eq!(bottom(&app), "");
+        // `Ctrl-w` waits beside the mode, leaving the agent's last row be.
         keys(&mut app, "^");
-        assert_eq!(bottom(&app), " ^W");
-        keys(&mut app, "l");
+        assert!(render(&app).2.ends_with("^W  AGENT"));
         assert_eq!(bottom(&app), "");
+        keys(&mut app, "l");
+        assert!(render(&app).2.ends_with(" NORMAL"));
 
         app.message = "Cannot open x".into();
         assert_eq!(bottom(&app), "Cannot open x");

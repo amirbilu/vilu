@@ -457,8 +457,8 @@ impl App {
     /// The key pressed while the key after it is awaited, to show.
     pub fn pending_mark(&self) -> Option<&'static str> {
         match self.pending {
-            Some(Pending::CtrlW) => Some(" ^W "),
-            Some(Pending::Backslash) => Some(" ^\\ "),
+            Some(Pending::CtrlW) => Some("^W"),
+            Some(Pending::Backslash) => Some("^\\"),
             _ => None,
         }
     }
@@ -1473,7 +1473,7 @@ pub mod tests {
     fn ctrl_w_and_ctrl_backslash_go_through_as_in_vim() {
         let mut app = app("");
         assert!(app.on_key(ctrl('w')).is_empty());
-        assert_eq!(app.pending_mark(), Some(" ^W "));
+        assert_eq!(app.pending_mark(), Some("^W"));
         assert_eq!(feed(&mut app, "."), [0x17]);
         app.on_key(ctrl('w'));
         assert_eq!(app.on_key(ctrl('\\')), [0x1c]);
