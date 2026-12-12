@@ -138,13 +138,15 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 }
                 // Kept until git can be asked, in case it is busy now.
                 git_stale |= cwd != shell_cwd || app.diff_is_plain();
+                git_stale |= std::mem::take(&mut app.against_changed);
                 if !git_busy && git_stale {
                     (git_busy, git_age, git_stale) = (true, 0, false);
                     let (dir, results) = (cwd.clone(), git_results.clone());
                     // A diff on screen is read again too, to follow the file.
                     let shown = app.diff_shown();
+                    let against = app.against.clone();
                     std::thread::spawn(move || {
-                        let git = dir.as_deref().and_then(git::probe);
+                        let git = dir.as_deref().and_then(|dir| git::probe(dir, against.as_deref()));
                         // Only lines that differ from those shown are worth
                         // working out the colors of.
                         let diff = shown.and_then(|(root, file, against, stamp)| {
@@ -182,6 +184,10 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                     watch = root.as_deref().and_then(|root| Watch::new(root, fs_changes.clone()));
                     watched = root;
                 }
+                // A diff on screen was read against the commit compared with
+                // before; if that is another now, it is read again.
+                let against = |git: &Option<git::Git>| git.as_ref().map(|git| git.against.clone());
+                git_stale |= against(&git) != against(&app.changes.git);
                 app.changes.git = git;
                 if let Some(diff) = diff {
                     app.set_diff(diff);

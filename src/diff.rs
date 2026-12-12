@@ -40,6 +40,9 @@ pub struct Diff {
     colors: Vec<[Option<Colored>; 2]>,
     /// Tells one diff's lines from another's; 0 before the colors are in.
     pub stamp: u64,
+    /// How many columns of the text are off the left edge, to read the end
+    /// of lines too long for their half.
+    pub shift: usize,
 }
 
 /// A number that differs for different lines of a diff, and is never 0.
@@ -58,6 +61,7 @@ impl Diff {
             rows: pair(&lines),
             colors: Vec::new(),
             stamp: 0,
+            shift: 0,
         }
     }
 
@@ -148,8 +152,16 @@ impl Diff {
         }
     }
 
-    /// Paint rows `top..` into `area`, the original in the left half.
-    pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
+    /// The side that has every line, when the other has none: a file that
+    /// is new, or gone.
+    fn only(&self) -> Option<bool> {
+        let lacks = |right_side: bool| self.rows.iter().all(|row| text(row, right_side).is_none());
+        [true, false].into_iter().find(|side| lacks(!side))
+    }
+
+    /// The widths, in a window this wide, of the line numbers and of one
+    /// version's part: half the window, or all of it for the only version.
+    fn widths(&self, width: u16) -> (u16, u16) {
         let number = |side: &Side| side.as_ref().map_or(0, |(number, _)| *number);
         let last = self.rows.iter().rev().find_map(|row| match row {
             Row::Lines { left, right, .. } => Some(number(left).max(number(right))),
@@ -157,7 +169,37 @@ impl Diff {
         });
         // Room for the longest line number and a blank after it.
         let gutter = last.unwrap_or(0).to_string().len().max(3) as u16 + 1;
-        let half = area.width.saturating_sub(1) / 2;
+        let half = match self.only() {
+            Some(_) => width,
+            None => width.saturating_sub(1) / 2,
+        };
+        (gutter, half)
+    }
+
+    /// Move the text sideways by `by` columns, no further than its longest
+    /// line; `row`'s end is where `usize::MAX` goes in a window this wide.
+    pub fn slide(&mut self, by: isize, row: usize, width: u16) {
+        let long = |row: &Row| {
+            let chars = |right_side| text(row, right_side).map_or(0, |text| text.chars().count());
+            chars(false).max(chars(true))
+        };
+        let (gutter, half) = self.widths(width);
+        let room = half.saturating_sub(gutter) as usize;
+        let end = |length: usize| length.saturating_sub(room);
+        let longest = self.rows.iter().map(long).max().unwrap_or(0);
+        self.shift = match by {
+            isize::MAX => end(row
+                .checked_sub(1)
+                .and_then(|row| self.rows.get(row))
+                .map_or(0, long)),
+            _ => self.shift.saturating_add_signed(by).min(end(longest)),
+        };
+    }
+
+    /// Paint rows `top..` into `area`, the original in the left half.
+    pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
+        let (gutter, half) = self.widths(area.width);
+        let only = self.only();
         let middle = area.x + half;
 
         for (y, row) in (0..area.height).zip(top..self.line_count()) {
@@ -181,8 +223,16 @@ impl Diff {
                     (middle + 1, right, changed.then_some(ADDED_LINE), 1),
                 ],
             };
-            buf.set_string(middle, y, "│", Style::new().fg(DIVIDER));
+            if only.is_none() {
+                buf.set_string(middle, y, "│", Style::new().fg(DIVIDER));
+            }
             for (x, side, tint, which) in lines {
+                // The only version there is has the window to itself.
+                let x = match only {
+                    Some(right_side) if right_side != (which == 1) => continue,
+                    Some(_) => area.x,
+                    None => x,
+                };
                 let Some((number, text)) = side else {
                     // The other version has a line here that this one lacks.
                     buf.set_style(Rect::new(x, y, half, 1), Style::new().bg(BAR));
@@ -196,7 +246,7 @@ impl Diff {
                 buf.set_stringn(x, y, number, width, Style::new().fg(DIVIDER));
                 let colors = self.colors.get(row - 1);
                 let colors = colors.and_then(|sides| sides[which].as_ref());
-                paint(buf, (x + gutter, y), x + half, text, colors);
+                paint(buf, (x + gutter, y), x + half, self.shift, text, colors);
             }
         }
     }
@@ -321,6 +371,38 @@ mod tests {
         assert_eq!(new, [row(None, side(1, "first"), true)]);
         let note = pair(&lines("Binary files a/x and b/x differ"));
         assert_eq!(note, [Row::Note("Binary files a/x and b/x differ".into())]);
+    }
+
+    #[test]
+    fn long_lines_are_slid_into_view_and_a_new_file_has_the_whole_width() {
+        let file = Change {
+            status: 'M',
+            path: "a.txt".into(),
+        };
+        let area = Rect::new(0, 0, 21, 2);
+        let shown = |diff: &Diff| -> String {
+            let mut buf = Buffer::empty(area);
+            diff.render(&mut buf, area, 1);
+            (0..21).map(|x| buf[(x, 0)].symbol()).collect()
+        };
+        // Each half is 10 wide: 4 of line number, 6 of text.
+        let mut diff = Diff::new(file.clone(), lines("@@ -1 +1 @@\n-abcdefgh\n+abcdefghij"));
+        assert_eq!(shown(&diff), "  1 abcdef│  1 abcdef");
+        diff.slide(2, 1, 21);
+        assert_eq!(shown(&diff), "  1 cdefgh│  1 cdefgh");
+        // No further than the end of the longest line, which is where `$` goes.
+        diff.slide(50, 1, 21);
+        assert_eq!(
+            (diff.shift, shown(&diff).as_str()),
+            (4, "  1 efgh  │  1 efghij")
+        );
+        diff.slide(isize::MIN, 1, 21);
+        assert_eq!(diff.shift, 0);
+        diff.slide(isize::MAX, 1, 21);
+        assert_eq!(diff.shift, 4);
+
+        let new = Diff::new(file, lines("@@ -0,0 +1 @@\n+abcdefghijklmnopqrstuvwxyz"));
+        assert_eq!(shown(&new), "  1 abcdefghijklmnopq");
     }
 
     #[test]

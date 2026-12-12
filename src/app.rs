@@ -98,6 +98,10 @@ pub struct App {
     current: usize,
     /// The file or diff that the main window shows in the session's place.
     pub view: Option<View>,
+    /// The commit `:changes` was told to compare with, in place of where
+    /// the branch left the main one; and that it has just been told.
+    pub against: Option<String>,
+    pub against_changed: bool,
     /// The diff last put away, by repository and path, and the cursor's row
     /// and the top row it was left at, to come back to.
     left: Option<(PathBuf, String, usize, usize)>,
@@ -269,6 +273,8 @@ impl App {
             sessions: vec![Session::new(shell, saved)],
             current: terminal,
             view: None,
+            against: None,
+            against_changed: false,
             left: None,
             bell: false,
             tree,
@@ -527,6 +533,22 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.motion(Motion::Up(count.max(1))),
             KeyCode::Char(c @ (']' | '[')) => self.pending = Some(Pending::Next(c == ']')),
             KeyCode::Char(':') => self.line = Some(String::new()),
+            // A diff's rows have no text for the cursor to move along; these
+            // move the text instead, as in vim when lines are not wrapped.
+            KeyCode::Char('h' | 'l' | '0' | '$') | KeyCode::Left | KeyCode::Right
+                if self.focus == MAIN && matches!(self.view, Some(View::Diff(..))) =>
+            {
+                let by = match key.code {
+                    KeyCode::Char('h') | KeyCode::Left => -(count.max(1) as isize),
+                    KeyCode::Char('0') => isize::MIN,
+                    KeyCode::Char('$') => isize::MAX,
+                    _ => count.max(1) as isize,
+                };
+                let window = self.windows[MAIN];
+                if let Some(View::Diff(diff, _)) = &mut self.view {
+                    diff.slide(by, window.row, window.area.width);
+                }
+            }
             KeyCode::Char('h') | KeyCode::Left => self.motion(Motion::Left),
             KeyCode::Char('l') | KeyCode::Right => self.motion(Motion::Right),
             KeyCode::Char(c @ ('w' | 'b' | 'e')) => self.motion(Motion::Word(c)),
@@ -872,7 +894,15 @@ impl App {
         match text {
             "q" | "q!" | "wq" | "x" => self.close_view(),
             "files" => self.show_in_side(Side::Files),
-            "changes" => self.show_in_side(Side::Changes),
+            "changes" => self.compare_with(None),
+            _ if text.starts_with("changes ") => {
+                let name = text["changes ".len()..].trim();
+                let root = self.changes.git.as_ref().map(|git| git.root.clone());
+                match root.is_some_and(|root| git::is_commit(&root, name)) {
+                    true => self.compare_with(Some(name.to_string())),
+                    false => self.message = format!("Not a commit: {name}"),
+                }
+            }
             "tabnew" => self.new_session_in(self.here()),
             _ if text.starts_with("tabnew ") => {
                 let name = text["tabnew ".len()..].trim();
@@ -917,7 +947,9 @@ impl App {
         if let Some(View::Diff(diff, _)) = &mut self.view
             && diff.file == new.file
         {
+            let shift = diff.shift;
             *diff = new;
+            diff.shift = shift;
         }
     }
 
@@ -980,6 +1012,14 @@ impl App {
     }
 
     /// Show the changes in the side column, or else the files.
+    /// Show the changes since the commit with this name, or without one,
+    /// since where the branch left the main one.
+    fn compare_with(&mut self, against: Option<String>) {
+        self.against_changed = self.against != against;
+        self.against = against;
+        self.show_in_side(Side::Changes);
+    }
+
     fn show_in_side(&mut self, side: Side) {
         if self.side != side {
             self.side = side;
@@ -1459,6 +1499,21 @@ pub mod tests {
         escape(&mut app, "N");
         feed(&mut app, "gt");
         assert_eq!(waiting(&app), [false, false]);
+    }
+
+    #[test]
+    fn changes_can_be_told_which_commit_to_compare_with() {
+        let mut app = app("");
+        app.side = Side::Files;
+        // Outside a repository nothing is a commit.
+        escape(&mut app, "N");
+        feed(&mut app, ":changes HEAD~1\n");
+        assert_eq!(app.message, "Not a commit: HEAD~1");
+        assert_eq!((app.side, &app.against), (Side::Files, &None));
+        app.against = Some("HEAD".into());
+        feed(&mut app, ":changes\n");
+        assert_eq!((app.side, &app.against), (Side::Changes, &None));
+        assert!(app.against_changed);
     }
 
     #[test]

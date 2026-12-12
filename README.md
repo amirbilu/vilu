@@ -70,7 +70,7 @@ The mode sits at the end of the tab row: **AGENT** while you type to Claude,
 | `Ctrl-w h` `l`          | to the window on the left, right                  |
 | `Ctrl-w .`              | a real `Ctrl-w`, for the agent                    |
 | `i` `a`                 | back to typing                                    |
-| `h j k l` `w b e` `0 $` | move                                              |
+| `h j k l` `w b e` `0 $` | move; in a diff, `h l 0 $` slide long lines       |
 | `gg` `G` `42G` `5j`     | jump; counts work                                 |
 | `Ctrl-d` `Ctrl-u`       | half a page                                       |
 | `]c` `[c`               | next, previous change in a diff                   |
@@ -79,6 +79,7 @@ The mode sits at the end of the tab row: **AGENT** while you type to Claude,
 | `V` `y` `p`             | pick lines, yank them, put them in the prompt     |
 | `:tabnew [dir]`         | new session, here or in `dir`                     |
 | `:files` `:changes`     | switch the side window                            |
+| `:changes HEAD~1`       | compare with that commit; `:changes` to go back   |
 | `:42` `:q`              | go to a line; close the view, or quit             |
 
 `Esc` belongs to the agent: it's how you stop Claude mid-task.

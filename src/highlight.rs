@@ -53,18 +53,22 @@ pub fn highlight(path: &str, lines: &[&str]) -> Option<Vec<Colored>> {
     Some(colored)
 }
 
-/// Paint a line from `x` up to `end`: in its colors, or plain without them.
+/// Paint a line from `x` up to `end`, leaving out its first `skip`
+/// characters: in its colors, or plain without them.
 pub fn paint(
     buf: &mut Buffer,
     (mut x, y): (u16, u16),
     end: u16,
+    mut skip: usize,
     text: &str,
     colors: Option<&Colored>,
 ) {
     let plain = [(Color::Reset, text.to_string())];
     for (color, piece) in colors.map_or(&plain[..], Vec::as_slice) {
+        let rest: String = piece.chars().skip(skip).collect();
+        skip = skip.saturating_sub(piece.chars().count());
         let room = end.saturating_sub(x) as usize;
-        (x, _) = buf.set_stringn(x, y, piece, room, Style::new().fg(*color));
+        (x, _) = buf.set_stringn(x, y, rest, room, Style::new().fg(*color));
     }
 }
 

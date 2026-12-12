@@ -67,7 +67,7 @@ impl File {
         for (y, row) in (0..area.height).zip(top..self.lines.len()) {
             let colors = self.colors.as_ref().and_then(|colors| colors.get(row));
             let at = (area.x, area.y + y);
-            paint(buf, at, area.right(), &self.lines[row], colors);
+            paint(buf, at, area.right(), 0, &self.lines[row], colors);
         }
     }
 }

@@ -12,7 +12,8 @@ pub struct Git {
     pub branch: String,
     /// The repository's top directory.
     pub root: PathBuf,
-    /// The main branch that `files` are compared with, when there is one.
+    /// The main branch that `files` are compared with, when there is one, or
+    /// the commit chosen in its place.
     pub base: Option<String>,
     /// The commit that `files` are compared with: where the branch left the
     /// main branch, or else the last commit. `None` before the first commit.
@@ -30,8 +31,20 @@ pub struct Change {
     pub path: String,
 }
 
-/// Ask git about the repository holding `dir`. `None` outside a repository.
-pub fn probe(dir: &Path) -> Option<Git> {
+/// Whether `name` is a commit in the repository at `root`, by any name git
+/// has for one: `HEAD~1`, a branch, a tag, a hash.
+pub fn is_commit(root: &Path, name: &str) -> bool {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root);
+    command.args(["rev-parse", "--verify", "--quiet"]);
+    command.arg(format!("{name}^{{commit}}"));
+    // What starts with a dash would be read as an option.
+    !name.starts_with('-') && command.output().is_ok_and(|output| output.status.success())
+}
+
+/// Ask git about the repository holding `dir`, comparing its files with the
+/// commit `chosen` if that is one there. `None` outside a repository.
+pub fn probe(dir: &Path, chosen: Option<&str>) -> Option<Git> {
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .arg("-C")
@@ -59,6 +72,11 @@ pub fn probe(dir: &Path) -> Option<Git> {
         let fork = git(&["merge-base", "HEAD", &format!("refs/heads/{base}")])?;
         Some((base.to_string(), fork.trim().to_string()))
     });
+    let chosen = chosen.filter(|name| is_commit(&root, name));
+    let fork = match chosen {
+        Some(name) => Some((name.to_string(), name.to_string())),
+        None => fork,
+    };
     let against = match &fork {
         Some((_, fork)) => Some(fork.clone()),
         None => git(&["rev-parse", "--verify", "--quiet", "HEAD"]).map(|_| "HEAD".to_string()),
@@ -206,6 +224,7 @@ mod tests {
 
     #[test]
     fn a_directory_outside_any_repository_has_no_git_status() {
-        assert_eq!(probe(Path::new("/")), None);
+        assert_eq!(probe(Path::new("/"), None), None);
+        assert!(!is_commit(Path::new("/"), "HEAD"));
     }
 }

@@ -146,7 +146,7 @@ mod tests {
 
         let (changes, mut news) = unbounded_channel();
         let _watch = Watch::new(&root, changes).unwrap();
-        let status = crate::git::probe(&root).unwrap();
+        let status = crate::git::probe(&root, None).unwrap();
         assert_eq!(status.files.len(), 1);
         crate::git::diff(&root, &status.files[0], status.against.as_deref());
         std::thread::sleep(Duration::from_millis(300));
