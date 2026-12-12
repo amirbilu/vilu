@@ -1,3 +1,4 @@
+mod agent;
 mod app;
 mod buffer;
 mod changes;
@@ -33,6 +34,7 @@ use futures_util::StreamExt;
 use ratatui::{DefaultTerminal, Terminal, backend::CrosstermBackend};
 use tokio::time::{MissedTickBehavior, interval};
 
+use agent::Agent;
 use app::{App, Mode};
 use diff::Diff;
 use shell::Shell;
@@ -61,10 +63,10 @@ async fn main() -> io::Result<()> {
 }
 
 async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    // What runs in the main window: the arguments, or Claude Code by default.
+    // What runs in the main window: the arguments, or the default agent.
     let mut command: Vec<String> = std::env::args().skip(1).collect();
     if command.is_empty() {
-        command.push("claude".into());
+        command.push(Agent::DEFAULT.program().into());
     }
     // The tabs are saved for the directory the program was started in.
     let state_file = std::env::current_dir()

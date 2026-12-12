@@ -14,6 +14,7 @@ use ratatui::{layout::Rect, text::Line};
 use tokio::sync::mpsc;
 
 use crate::{
+    agent::{self, Agent},
     buffer::Buffer,
     changes::Changes,
     diff::Diff,
@@ -214,16 +215,21 @@ impl App {
             command: self.command.clone(),
             ..State::default()
         };
+        let agent = Agent::of(&self.command);
         for Session { shell, saved } in &mut self.sessions {
             if shell.id == self.current {
                 state.current = state.sessions.len();
             }
             match saved.id {
-                // Claude Code may have moved on to another conversation since
-                // it started. What it last said is kept, as its note is gone
-                // by the time it has exited.
+                // The agent may have moved on to another conversation since
+                // it started. What it last said is kept, as it may no longer
+                // say once it has exited.
                 Some(_) => {
-                    if let Some((id, dir)) = shell.pid.and_then(state::running_claude) {
+                    let current = shell
+                        .pid
+                        .zip(agent)
+                        .and_then(|(pid, agent)| agent.current(pid));
+                    if let Some((id, dir)) = current {
                         (saved.id, saved.dir) = (Some(id), dir);
                     }
                 }
@@ -747,9 +753,9 @@ impl App {
     }
 
     /// What `y` keeps for `p` to type for the agent: in a file or diff, a
-    /// reference to the lines picked out, as `@src/main.rs#L12-18`, which
-    /// Claude Code reads those lines from; lines a diff shows the file has
-    /// lost, and text in the session itself, as they are.
+    /// reference to the lines picked out, as the agent reads them; lines a
+    /// diff shows the file has lost, and text in the session itself, as they
+    /// are.
     pub fn selection_text(&self) -> Option<String> {
         let (first, last) = self.selection()?;
         let text = match &self.view {
@@ -782,9 +788,8 @@ impl App {
         Some(text)
     }
 
-    /// `@path`, and `#L12` or `#L12-18` for lines of it, with a blank after
-    /// it to go on typing from. The path is from where the session is, when
-    /// the file is under it.
+    /// How the agent is pointed at `path`, and lines of it. The path is from
+    /// where the session is, when the file is under it.
     fn reference(&self, path: &Path, lines: Option<(usize, usize)>) -> String {
         let session = self.session(self.current);
         let dir =
@@ -792,12 +797,9 @@ impl App {
         let shown = dir
             .and_then(|dir| path.strip_prefix(dir).ok().map(Path::to_path_buf))
             .unwrap_or_else(|| path.to_path_buf());
-        let lines = match lines {
-            Some((first, last)) if first == last => format!("#L{first}"),
-            Some((first, last)) => format!("#L{first}-{last}"),
-            None => String::new(),
-        };
-        format!("@{}{lines} ", shown.display())
+        // A shell is pointed at files as the agent vilu runs by default would be.
+        let agent = Agent::of(&self.command).unwrap_or(Agent::DEFAULT);
+        agent.reference(&shown, lines)
     }
 
     /// Keep the selection for `p`, and stop selecting.
@@ -904,7 +906,7 @@ impl App {
 
     fn new_session_in(&mut self, dir: PathBuf) {
         let size = size_of(self.windows[MAIN].area);
-        let plan = Saved::fresh(&state::unpicked(&self.command), dir.clone());
+        let plan = Saved::fresh(&agent::unpicked(&self.command), dir.clone());
         let args = state::launch(&self.command, &plan);
         let events = self.events.clone();
         match Shell::spawn(self.next_terminal, size, &args, Some(dir), events) {
