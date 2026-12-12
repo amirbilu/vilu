@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.png" alt="The vilu logo" width="160"></p>
 
-<p align="center"><b>vi, for the age of agents.</b></p>
+<p align="center"><b>A vim-inspired workspace for the age of agents.</b></p>
 
 <p align="center">
   <a href="https://github.com/amirbilu/vilu/releases/latest"><img src="https://img.shields.io/github/v/release/amirbilu/vilu?color=7aa2f7" alt="Latest release"></a>
@@ -10,13 +10,13 @@
 
 ![Two Claude Code sessions in vilu, in two projects: asking each for a change, reading a diff, picking lines in it and sending them back to the agent, and switching between them](assets/demo.gif)
 
-Your agents write the code. You read it, point at what's wrong, and ask again.
-vilu is built for that loop: [Claude Code](https://claude.com/claude-code)
-sessions in tabs, their changes one keystroke away, on keys your hands already
-know.
+The agent is the editor now. vilu is everything around it:
+[Claude Code](https://claude.com/claude-code) sessions in tabs, the files and
+live diffs of their changes beside them, and any line you pick ready to put in
+the prompt. All in your terminal, with vim's modes and keys.
 
-**Run** agents side by side. **Read** what they changed. **Point** at the lines.
-**Ask** for what's next.
+**Run** agents side by side. **Read** what they changed. **Point** at a line.
+**Ask** why, or for something better.
 
 ## Why vilu
 
@@ -26,8 +26,8 @@ know.
   syntax highlighted, updating while the agent is still typing.
 - **Point, then ask.** `V` to pick lines, `y` to yank, `p` to drop
   `@tally.py#L3-5` into the agent's prompt.
-- **One set of keys.** Scrollback, files, changes, diffs: all buffers, all
-  moved through with the same vim motions.
+- **vim keys throughout.** Scrollback, files, changes, diffs: all buffers, all
+  moved through with the motions your hands already know.
 - **Small on purpose.** One binary, about 3,300 lines of Rust. No daemon, no
   tmux, no plugins, no config file.
 
