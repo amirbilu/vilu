@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [master]
   pull_request:
 
 permissions:
@@ -24,6 +25,25 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo build
-      # No `cargo test`: the tests spawn real pseudo-terminals, so they are left out for now.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # The tests open their own pseudo-terminals and run `sh` and `git`,
+      # which needs no terminal on the runner.
+      - run: cargo test --locked
+
+  # The other machines a release is built for, so that a slip that only
+  # works on x86-64 Linux shows here and not in a release.
+  others:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --all-targets
+      # The tests assume Linux paths here and there, so macOS only builds.
+      - if: runner.os == 'Linux'
+        run: cargo test --locked

@@ -37,32 +37,43 @@ Just `git` and the agent you were going to run anyway.
 
 ## Install it
 
+You need [Claude Code](https://claude.com/claude-code) and `git` on your
+`PATH`. Then:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh
 ```
 
-That puts the latest release in `~/.local/bin` (Linux x86-64 for now). Or
-build it yourself, with `cargo install --git https://github.com/amirbilu/vilu`.
+That puts the latest release, one binary, in `~/.local/bin`. There are builds
+for Linux (x86-64 and ARM, static, so any distro) and macOS (Apple silicon and
+Intel). Set `VILU_INSTALL_DIR` to put it elsewhere, or `VILU_VERSION` (as in
+`v0.1.0`) for an older release. Anywhere else, build it yourself with
+`cargo install --git https://github.com/amirbilu/vilu`.
+
+To uninstall, delete the binary, and `~/.local/state/vilu/` if you want the
+saved tabs gone too.
 
 ## Run it
 
 ```sh
 vilu                                          # Claude Code, in the current directory
 vilu claude --permission-mode acceptEdits     # the same, started your way
+vilu --version
 ```
 
 Claude Code is the only agent supported for now. Others may come later.
 
 It wants a terminal with 24-bit color and a
 [Nerd Font](https://www.nerdfonts.com) for the icons (`VILU_ICONS=0` to do
-without). Built and used on Linux, untried anywhere else. Tabs are remembered
-per directory, under `~/.local/state/vilu/`.
+without). Built and used on Linux; the macOS builds are new and untried. Tabs
+are remembered per directory, under `~/.local/state/vilu/` (or
+`$XDG_STATE_HOME/vilu/`).
 
 ## Keys
 
 In a session, every key goes to the agent, as in any terminal. Everywhere else
 (the side column, a diff, a file, the tab row) keys move you around, as in vim.
-Step out with `Ctrl-b l`, back in with `Ctrl-b h`.
+Step out to the side column with `Ctrl-b l`, back in with `Ctrl-b h`.
 
 `Ctrl-b` is the prefix, as in tmux: the next key is for vilu, not the session.
 Press it twice to send a real `Ctrl-b` through.
@@ -93,8 +104,8 @@ Press it twice to send a real `Ctrl-b` through.
 | `s`                                  | in the files: new session in that folder    |
 
 `Ctrl-b C` opens a box that lists the folders matching what you type. `Ctrl-j`
-and `Ctrl-k` pick one, `Ctrl-l` steps in, `Ctrl-h` steps back out, and `Enter`
-starts the session there.
+and `Ctrl-k` pick one, `Ctrl-l` or `Tab` steps in, `Ctrl-h` steps back out,
+`Enter` starts the session there and `Esc` gives up.
 
 ## Under the hood
 

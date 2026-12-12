@@ -25,6 +25,17 @@ main() {
     arch=$(uname -m)
     case "$os-$arch" in
         Linux-x86_64 | Linux-amd64) name="linux-x86_64" ;;
+        Linux-aarch64 | Linux-arm64) name="linux-aarch64" ;;
+        Darwin-arm64) name="macos-aarch64" ;;
+        Darwin-x86_64)
+            # A shell under Rosetta says x86_64 on Apple silicon; the native
+            # build is the better one there.
+            if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+                name="macos-aarch64"
+            else
+                name="macos-x86_64"
+            fi
+            ;;
         *) fail "there is no release for $os $arch yet; build it with cargo instead" ;;
     esac
 

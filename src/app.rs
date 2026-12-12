@@ -1045,9 +1045,13 @@ pub mod tests {
         });
         assert!(ready);
         let running = |pid: u32| {
-            let status = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
             // A program that was hung up on lingers as a zombie until reaped.
-            status.is_ok_and(|status| !status.contains(") Z "))
+            let state = String::from_utf8_lossy(&ps.stdout);
+            ps.status.success() && !state.trim_start().starts_with('Z')
         };
         assert!(running(pid));
 
