@@ -105,7 +105,7 @@ impl Tree {
 
     pub fn line_text(&self, row: usize) -> String {
         if row == 0 {
-            return crate::prompt::shorten(&self.root);
+            return shorten(&self.root);
         }
         let Some(entry) = self.entry(row) else {
             return String::new();
@@ -200,6 +200,16 @@ pub fn file_icon(path: &Path) -> (char, Color) {
         Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
     });
     (icon.icon, color)
+}
+
+/// `path` with the home directory shortened to `~`.
+fn shorten(path: &Path) -> String {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Ok(rest) if !home.is_empty() && rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    }
 }
 
 #[cfg(test)]

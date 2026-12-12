@@ -28,13 +28,8 @@ pub enum Motion {
     LineEnd,
     /// To a row; past the last one is the last.
     Row(usize),
-    /// Scroll the text this many rows, down or up. The cursor goes with it,
-    /// or else stays on its row for as long as that is in view.
-    Scroll(isize, bool),
-    /// To the top, middle or bottom row in view: 0, 1 or 2.
-    Screen(usize),
-    /// Scroll so the cursor's row is at the top, middle or bottom: 0, 1 or 2.
-    Place(usize),
+    /// Scroll the text this many rows, down or up, the cursor with it.
+    Scroll(isize),
     /// `w`, `b` or `e`: to the next word, back to one, to the end of one.
     Word(char),
 }
@@ -70,16 +65,11 @@ impl Window {
             Motion::LineStart => self.col = 0,
             Motion::LineEnd => self.col = usize::MAX,
             Motion::Row(row) => self.row = row.min(last_row),
-            Motion::Scroll(rows, with_cursor) => {
+            Motion::Scroll(rows) => {
                 let top = self.top.saturating_add_signed(rows);
                 self.top = top.min(last_row.saturating_sub(below));
-                self.row = match with_cursor {
-                    true => self.row.saturating_add_signed(rows).min(last_row),
-                    false => self.row.clamp(self.top, self.top + below),
-                };
+                self.row = self.row.saturating_add_signed(rows).min(last_row);
             }
-            Motion::Screen(at) => self.row = (self.top + below * at / 2).min(last_row),
-            Motion::Place(at) => self.top = self.row.saturating_sub(below * at / 2),
             Motion::Word(kind) => (self.row, self.col) = word(buffer, (self.row, self.col), kind),
         }
         self.sync(buffer);

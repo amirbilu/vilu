@@ -16,7 +16,7 @@ went looking for there and didn't find. Completely vibe coded.
 
 Keep it simple, keep it short, depend on nothing.
 
-One binary, and only about 3,800 lines of Rust behind it, tests not counted.
+One binary, and only about 3,300 lines of Rust behind it, tests not counted.
 No server in the background, no tmux underneath, no plugins, no config file.
 Just `git` and the agent you were going to run anyway.
 
@@ -80,53 +80,40 @@ says which mode you are in, each in a color of its own: `AGENT`, `NORMAL`,
 
 | While typing                 |                                            |
 | ---------------------------- | ------------------------------------------ |
-| `jk` or `Ctrl-\ Ctrl-n`      | stop typing: Normal mode, to read          |
-| `Ctrl-w` then `h j k l w`    | to the window that way, the next one       |
-| `Ctrl-w` then `N` `:` `gt`   | Normal mode, a command, the next session   |
-| `Ctrl-w ""`                  | put what was yanked                        |
+| `Ctrl-w` then `N`            | stop typing: Normal mode, to read          |
+| `Ctrl-w` then `h` `l`        | to the window that way                     |
 | `Ctrl-w .`                   | send a real `Ctrl-w` (delete a word)       |
 
-`jk` is as many map it in vim: a `j` with no `k` right after it goes through
-a moment later. `Esc` is the agent's, as it is the program's in vim's
-terminal: it is how you stop Claude Code mid-task.
+`Esc` is the agent's, as it is the program's in vim's terminal: it is how you
+stop Claude Code mid-task.
 
 | In Normal mode               |                                              |
 | ---------------------------- | -------------------------------------------- |
 | `h` `j` `k` `l` `0` `$`      | move                                         |
 | `w` `b` `e`                  | next word, back a word, end of the word      |
-| `gg` `G` `5j` `42G` `50%`    | top, bottom; a number first: how many, which |
+| `gg` `G` `5j` `42G`          | top, bottom; a number first: how many, which |
 | `Ctrl-d` `Ctrl-u`            | half a page down, up                         |
-| `Ctrl-f` `Ctrl-b`            | a page down, up                              |
-| `Ctrl-e` `Ctrl-y`            | scroll a line                                |
-| `zz` `zt` `zb` `H` `M` `L`   | put the cursor's row; go to the one in view  |
-| `/` `?` `n` `N`              | search down, up; again                       |
-| `]c` `[c` `]f` `[f`          | in a diff: next, last change; next file      |
-| `Ctrl-w` then `h j k l w`    | to another window                            |
+| `]c` `[c`                    | in a diff: next, last change                 |
+| `Ctrl-w` then `h` `l`        | to the window that way                       |
 | `gt` `gT` `3gt`              | next, previous, third session                |
 | `i` or `a`                   | back to typing                               |
-| `Enter`                      | open the file, diff or tab under the cursor  |
-| `ZZ`                         | the same as `:q`                             |
+| `Enter`                      | open the file or diff under the cursor       |
 | `V` then `y`                 | pick lines and yank them; `Esc` gives up     |
-| `yy`                         | yank the cursor's line                       |
 | `p`                          | put what was yanked into the agent's prompt  |
 | `-`                          | in the files: the parent folder              |
 
-| Commands            |                                                       |
-| ------------------- | ----------------------------------------------------- |
-| `:tabnew`           | new session, in a folder you pick                     |
-| `:tabnew src`       | new session in that folder                            |
-| `:tabn` `:tabp`     | next, previous session                                |
-| `:tabc`             | end the session                                       |
-| `:q`                | close the file or diff; with none open, quit vilu     |
-| `:qa`               | quit vilu; the sessions come back next time           |
-| `:e` `:e path`      | edit this file in `$EDITOR`, at the line; or that one |
-| `:files` `:changes` | show the files or the changes beside                  |
-| `:42`               | go to a line                                          |
+| Commands            |                                                   |
+| ------------------- | ------------------------------------------------- |
+| `:tabnew`           | new session, here                                 |
+| `:tabnew ../api`    | new session in that folder                        |
+| `:q`                | close the file or diff; with none open, quit vilu |
+| `:files` `:changes` | show the files or the changes beside              |
+| `:42`               | go to a line                                      |
 
-`:tabnew` opens a box that lists the folders matching what you type, starting
-from the one under the cursor when you are in the files. `Ctrl-j` and `Ctrl-k`
-pick one, `Ctrl-l` or `Tab` steps in, `Ctrl-h` steps back out, `Enter` starts
-the session there and `Esc` gives up.
+"Here" is the folder under the cursor when you are in the files, and the
+session's own folder otherwise; a folder you name is taken from there too. A
+session ends when its agent does, and quitting leaves the rest to come back
+next time.
 
 ## Under the hood
 

@@ -8,7 +8,6 @@ pub const INACTIVE_TAB: Color = Color::Indexed(246);
 pub const ACTIVE_TAB: Color = Color::Indexed(110);
 /// Lines between tabs and between windows.
 pub const DIVIDER: Color = Color::Indexed(240);
-pub const NEW_TAB: Color = Color::Indexed(114);
 /// Added, deleted, untracked and modified files in the list of changes;
 /// CHANGES also colours the count.
 pub const ADDED: Color = Color::Indexed(114);

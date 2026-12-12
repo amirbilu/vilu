@@ -108,32 +108,6 @@ impl Diff {
             .map_or(usize::MAX, |row| row + 1)
     }
 
-    /// Both sides of a row, to search in: the cursor has no text to move
-    /// along here, but the rows do have text.
-    pub fn search_text(&self, row: usize) -> String {
-        let Some(pair) = row.checked_sub(1).and_then(|row| self.rows.get(row)) else {
-            return self.line_text(row);
-        };
-        let sides = [text(pair, false), text(pair, true)];
-        sides.into_iter().flatten().collect::<Vec<_>>().join(" ")
-    }
-
-    /// The line of the file as it is now that a row is at: the right side's
-    /// line, or for a line only the original had, the line after the one
-    /// before it. 1 on the name and above the first line.
-    pub fn line_at(&self, row: usize) -> usize {
-        let rows = self.rows.iter().take(row).rev();
-        let mut numbers = rows.filter_map(|row| match row {
-            Row::Lines { right, .. } => Some(right.as_ref().map(|(number, _)| *number)),
-            Row::Note(_) => None,
-        });
-        match numbers.next() {
-            Some(Some(number)) => number,
-            Some(None) => numbers.flatten().next().map_or(1, |number| number + 1),
-            None => 1,
-        }
-    }
-
     /// The pairs of lines on rows `first..=last`, leaving out the name.
     fn pairs(&self, first: usize, last: usize) -> impl Iterator<Item = (&Side, &Side)> {
         (first.max(1)..=last).filter_map(|row| match self.rows.get(row - 1)? {
@@ -306,22 +280,6 @@ mod tests {
 
     fn side(number: usize, text: &str) -> Side {
         Some((number, text.into()))
-    }
-
-    #[test]
-    fn a_row_is_at_the_line_of_the_file_as_it_is_now() {
-        let lines = lines("@@ -1,4 +1,3 @@\n same\n-gone\n-also\n+new\n end");
-        let file = Change {
-            status: 'M',
-            path: "a.rs".into(),
-        };
-        let diff = Diff::new(file, lines);
-        // The name, then: same, gone|new, also|nothing, end. The line only
-        // the original had is where the line after `new` is now.
-        let at: Vec<usize> = (0..diff.line_count())
-            .map(|row| diff.line_at(row))
-            .collect();
-        assert_eq!(at, [1, 1, 2, 3, 3]);
     }
 
     #[test]

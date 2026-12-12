@@ -1,7 +1,6 @@
 use std::{
-    io,
+    env, fs, io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
 use alacritty_terminal::{
@@ -10,7 +9,7 @@ use alacritty_terminal::{
     vte::ansi::{NamedColor, Rgb},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{layout::Rect, text::Line};
+use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -21,8 +20,7 @@ use crate::{
     file::File,
     git::{self, Change},
     keys,
-    prompt::Prompt,
-    sessions::{self, Sessions, Tab},
+    sessions::{self, Sessions},
     shell::{Events, Shell, Size},
     state::{self, Saved, State},
     tree::Tree,
@@ -30,7 +28,8 @@ use crate::{
 };
 
 /// Pressed with Ctrl, as in vim, even while typing: the key after it moves
-/// to another window or leaves the typing. `Ctrl-w .` sends a real one.
+/// to another window, or with `N` leaves the typing. `Ctrl-w .` sends a
+/// real one.
 pub const ESCAPE: char = 'w';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,26 +41,11 @@ pub enum Mode {
 
 /// A key that waits for the next one to complete it.
 enum Pending {
-    /// `Ctrl-\`, before `Ctrl-n` leaves the typing.
-    Backslash,
     G,
     CtrlW,
-    /// `z`, before where to put the cursor's row; `Z`, before `Z` or `Q`.
-    Place,
-    Close,
-    /// `]` or `[`, before what to go to the next or the last of.
+    /// `]` or `[`, before `c`: the next run of changes, or the last.
     Next(bool),
-    /// A `j` typed to the agent, held until it is sent: if `k` comes next,
-    /// it was the way out of typing.
-    J(Instant),
-    /// `y`, before `y` for the cursor's line.
-    Y,
-    /// `Ctrl-w "`, before the register to put in.
-    Register,
 }
-
-/// How long a `j` is held for the `k` that would make it `jk`.
-pub const JK_WAIT: Duration = Duration::from_millis(300);
 
 /// A running session, and what is saved about it.
 struct Session {
@@ -104,20 +88,13 @@ pub struct App {
     pub message: String,
     pub should_quit: bool,
     pending: Option<Pending>,
-    /// The question of where a new session starts, while it is being asked.
-    pub prompt: Option<Prompt>,
     /// The number typed before a key: how many times, or which line.
     count: usize,
-    /// A search (`/` or `?`) or a command (`:`) being typed on the bottom row.
-    pub line: Option<(char, String)>,
-    /// What was last searched for, and whether that was backwards.
-    search: (String, bool),
+    /// A command being typed after `:` on the bottom row.
+    pub line: Option<String>,
     /// The row a selection of lines in the main window began on, while
     /// one is being made with `V`. It runs from there to the cursor.
     pub visual: Option<usize>,
-    /// A file to open in the user's editor, and the line to open it at,
-    /// until the main loop hands the screen over to it.
-    pub edit: Option<(PathBuf, usize)>,
     /// What `y` last yanked, for `p` to put into the session.
     register: String,
     /// The directory vilu was started in. Tabs elsewhere say where they are.
@@ -269,12 +246,9 @@ impl App {
             message: String::new(),
             should_quit: false,
             pending: None,
-            prompt: None,
             count: 0,
             line: None,
-            search: Default::default(),
             visual: None,
-            edit: None,
             register: String::new(),
             command,
             events,
@@ -407,7 +381,6 @@ impl App {
     /// line with what it shows.
     pub fn sync(&mut self) {
         let row = |session: &Session| sessions::Row {
-            terminal: session.shell.id,
             name: label(&session.saved, &self.home),
             current: session.shell.id == self.current,
         };
@@ -427,9 +400,9 @@ impl App {
     }
 
     /// The shell that keys and pastes go to: the session in the main window,
-    /// in Terminal mode, unless the prompt is taking them.
+    /// in Terminal mode.
     pub fn input_shell(&self) -> Option<&Shell> {
-        let typing = self.focus == MAIN && self.windows[MAIN].insert && self.prompt.is_none();
+        let typing = self.focus == MAIN && self.windows[MAIN].insert;
         self.shell().filter(|_| typing && self.view.is_none())
     }
 
@@ -441,61 +414,19 @@ impl App {
         bytes
     }
 
-    /// When the `j` held for a `k` is due to go to the agent, if one is.
-    pub fn j_due(&self) -> Option<Instant> {
-        match self.pending {
-            Some(Pending::J(at)) => Some(at + JK_WAIT),
-            _ => None,
-        }
-    }
-
-    /// The `j` held for a `k`, which none came after.
-    pub fn send_j(&mut self) -> Vec<u8> {
-        match self.pending.take() {
-            Some(Pending::J(_)) => b"j".to_vec(),
-            pending => {
-                self.pending = pending;
-                Vec::new()
-            }
-        }
-    }
-
     /// The key pressed while the key after it is awaited, to show.
     pub fn pending_mark(&self) -> Option<&'static str> {
-        match self.pending {
-            Some(Pending::CtrlW) => Some("^W"),
-            Some(Pending::Backslash) => Some("^\\"),
-            _ => None,
-        }
+        matches!(self.pending, Some(Pending::CtrlW)).then_some("^W")
     }
 
     fn dispatch(&mut self, key: KeyEvent) -> Vec<u8> {
-        if self.prompt.is_some() {
-            self.on_prompt(key);
-            return Vec::new();
-        }
         if self.line.is_some() {
             self.on_line(key);
             return Vec::new();
         }
-        // Terminals tell `Ctrl-\` apart from `Ctrl-4` in different ways.
-        let backslash = keys::is_ctrl(key, '\\') || keys::is_ctrl(key, '4');
         match self.pending.take() {
-            // As in vim: `Ctrl-w .` and `Ctrl-w Ctrl-\` send those keys
-            // through, `Ctrl-\ Ctrl-n` leaves the typing, and `Ctrl-\`
-            // before anything else goes through with it.
+            // As in vim, `Ctrl-w .` sends a real `Ctrl-w` through.
             Some(Pending::CtrlW) if key == KeyEvent::from(KeyCode::Char('.')) => return vec![0x17],
-            Some(Pending::CtrlW) if backslash => return vec![0x1c],
-            Some(Pending::Backslash) if keys::is_ctrl(key, 'n') => {
-                self.enter_normal();
-                return Vec::new();
-            }
-            Some(Pending::Backslash) => return [vec![0x1c], self.dispatch(key)].concat(),
-            Some(Pending::J(_)) if key == KeyEvent::from(KeyCode::Char('k')) => {
-                self.enter_normal();
-                return Vec::new();
-            }
-            Some(Pending::J(_)) => return [b"j".to_vec(), self.dispatch(key)].concat(),
             Some(pending) => {
                 self.on_pending(pending, key);
                 return Vec::new();
@@ -503,18 +434,8 @@ impl App {
             None => {}
         }
         if let Some(shell) = self.input_shell() {
-            if keys::is_ctrl(key, ESCAPE) || backslash {
-                self.pending = Some(if backslash {
-                    Pending::Backslash
-                } else {
-                    Pending::CtrlW
-                });
-                return Vec::new();
-            }
-            // `jk` leaves typing, as many map it in vim. Claude Code has the
-            // whole screen as vim or less would, so that is no exception.
-            if key == KeyEvent::from(KeyCode::Char('j')) {
-                self.pending = Some(Pending::J(Instant::now()));
+            if keys::is_ctrl(key, ESCAPE) {
+                self.pending = Some(Pending::CtrlW);
                 return Vec::new();
             }
             return keys::encode(key, shell.mode().contains(TermMode::APP_CURSOR));
@@ -524,74 +445,37 @@ impl App {
     }
 
     fn on_pending(&mut self, pending: Pending, key: KeyEvent) {
-        use KeyCode::{Char, Down, Left, Right, Up};
+        use KeyCode::{Char, Left, Right};
         let count = std::mem::take(&mut self.count);
         match (pending, key.code) {
-            (Pending::CtrlW, key @ (Char('h' | 'j' | 'k' | 'l') | Left | Right | Up | Down)) => {
-                self.focus_toward(key)
-            }
-            (Pending::CtrlW, Char('w')) => self.focus_next(),
+            (Pending::CtrlW, key @ (Char('h' | 'l') | Left | Right)) => self.focus_toward(key),
             (Pending::CtrlW, Char('N')) => self.enter_normal(),
-            (Pending::CtrlW, Char(':')) => self.line = Some((':', String::new())),
-            (Pending::CtrlW, Char('g')) => self.pending = Some(Pending::G),
-            (Pending::CtrlW, Char('"')) => self.pending = Some(Pending::Register),
-            (Pending::Register, _) => self.put(),
-            (Pending::Y, Char('y')) => {
-                self.visual = Some(self.windows[self.focus].row);
-                self.yank();
-            }
             (Pending::G, Char('t')) if count > 0 => self.go_to_session(count),
             (Pending::G, Char('t')) => self.cycle_session(1),
             (Pending::G, Char('T')) => self.cycle_session(-(count.max(1) as isize)),
-            (Pending::G, KeyCode::Char('g')) if count == 0 => self.motion(Motion::Row(0)),
-            (Pending::G, KeyCode::Char('g')) => self.go_to(count),
-            (Pending::Place, Char(c @ ('t' | 'z' | 'b'))) => {
-                self.motion(Motion::Place("tzb".find(c).unwrap_or(0)))
-            }
-            (Pending::Close, Char('Z' | 'Q')) => self.close_view(),
+            (Pending::G, Char('g')) if count == 0 => self.motion(Motion::Row(0)),
+            (Pending::G, Char('g')) => self.go_to(count),
             (Pending::Next(forward), Char('c')) => self.next_hunk(forward),
-            (Pending::Next(forward), Char('f')) => self.next_file(forward),
             // A key that completes nothing is dropped.
             _ => {}
         }
     }
 
     fn on_normal(&mut self, key: KeyEvent) {
-        let height = self.windows[self.focus].area.height as isize;
-        let half = (height / 2).max(1);
+        let half = (self.windows[self.focus].area.height as isize / 2).max(1);
         let count = std::mem::take(&mut self.count);
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            let rows = match key.code {
-                KeyCode::Char('w') => return self.pending = Some(Pending::CtrlW),
-                KeyCode::Char('d') => half,
-                KeyCode::Char('u') => -half,
-                KeyCode::Char('f') => height,
-                // A page up.
-                KeyCode::Char('b') => -height,
-                KeyCode::Char('e') => 1,
-                KeyCode::Char('y') => -1,
-                _ => return,
-            };
-            return self.motion(Motion::Scroll(rows, rows.abs() > 1));
-        }
-        // In the session tabs, left and right go from tab to tab.
-        if self.focus == TOP {
-            let window = &mut self.windows[TOP];
-            match key.code {
-                KeyCode::Char('h') | KeyCode::Left => {
-                    return window.col = self.tabs.step(window.col, false);
-                }
-                KeyCode::Char('l') | KeyCode::Right => {
-                    return window.col = self.tabs.step(window.col, true);
-                }
+            return match key.code {
+                KeyCode::Char('w') => self.pending = Some(Pending::CtrlW),
+                KeyCode::Char('d') => self.motion(Motion::Scroll(half)),
+                KeyCode::Char('u') => self.motion(Motion::Scroll(-half)),
                 _ => {}
-            }
+            };
         }
         match key.code {
             KeyCode::Char('V') if self.focus == MAIN => self.toggle_visual(),
             KeyCode::Esc => self.visual = None,
             KeyCode::Char('y') if self.visual.is_some() => self.yank(),
-            KeyCode::Char('y') if self.focus == MAIN => self.pending = Some(Pending::Y),
             KeyCode::Char('p') => self.put(),
             // A number before a key; `0` alone is the start of the line.
             KeyCode::Char(c @ '0'..='9') if c != '0' || count > 0 => {
@@ -599,23 +483,8 @@ impl App {
             }
             KeyCode::Char('j') | KeyCode::Down => self.motion(Motion::Down(count.max(1))),
             KeyCode::Char('k') | KeyCode::Up => self.motion(Motion::Up(count.max(1))),
-            KeyCode::PageDown => self.motion(Motion::Scroll(height, true)),
-            KeyCode::PageUp => self.motion(Motion::Scroll(-height, true)),
-            KeyCode::Char(c @ ('H' | 'M' | 'L')) => {
-                self.motion(Motion::Screen("HML".find(c).unwrap_or(0)))
-            }
-            KeyCode::Char('z') => self.pending = Some(Pending::Place),
-            KeyCode::Char('Z') => self.pending = Some(Pending::Close),
             KeyCode::Char(c @ (']' | '[')) => self.pending = Some(Pending::Next(c == ']')),
-            KeyCode::Char('%') if count > 0 => {
-                let rows = self
-                    .shown(self.focus)
-                    .map_or(0, |buffer| buffer.line_count());
-                self.motion(Motion::Row(rows * count.min(100) / 100));
-            }
-            KeyCode::Char(c @ ('/' | '?' | ':')) => self.line = Some((c, String::new())),
-            KeyCode::Char('n') => self.find(true),
-            KeyCode::Char('N') => self.find(false),
+            KeyCode::Char(':') => self.line = Some(String::new()),
             KeyCode::Char('h') | KeyCode::Left => self.motion(Motion::Left),
             KeyCode::Char('l') | KeyCode::Right => self.motion(Motion::Right),
             KeyCode::Char(c @ ('w' | 'b' | 'e')) => self.motion(Motion::Word(c)),
@@ -627,9 +496,7 @@ impl App {
             KeyCode::Char('i' | 'a') if self.focus == MAIN && self.visual.is_none() => {
                 match self.view {
                     None => self.windows[MAIN].insert = true,
-                    Some(_) => {
-                        self.message = "This is for reading: :e opens it in your editor".into()
-                    }
+                    Some(_) => self.message = "This is for reading".into(),
                 }
             }
             KeyCode::Enter => self.open_under_cursor(),
@@ -644,9 +511,9 @@ impl App {
     }
 
     /// Act on the row under the cursor: a directory opens or closes, a file
-    /// is shown, a change shows its diff, a tab shows its session.
+    /// is shown, a change shows its diff.
     fn open_under_cursor(&mut self) {
-        let Window { row, col, .. } = self.windows[self.focus];
+        let row = self.windows[self.focus].row;
         match self.focus {
             SIDE if self.in_files() => {
                 let Some(entry) = self.tree.entry(row) else {
@@ -660,10 +527,6 @@ impl App {
                 }
             }
             SIDE => self.show_diff(row),
-            TOP => match self.tabs.tab_at(col) {
-                Tab::Session(terminal) => self.show_session(terminal),
-                Tab::New => self.new_session(),
-            },
             _ => {}
         }
     }
@@ -700,28 +563,6 @@ impl App {
         }
         self.current = terminal;
         self.focus = MAIN;
-    }
-
-    /// End the current session: its program is hung up on and its tab goes,
-    /// leaving the one after it, or else before it. The last session takes
-    /// vilu with it.
-    fn close_session(&mut self) {
-        let sessions = self.session_terminals();
-        let Some(at) = sessions.iter().position(|&id| id == self.current) else {
-            return;
-        };
-        self.remove_session(self.current);
-        if let Some(&next) = sessions
-            .get(at + 1)
-            .or(at.checked_sub(1).map(|i| &sessions[i]))
-        {
-            self.show_session(next);
-        }
-    }
-
-    /// Start another session, in the directory the tree shows.
-    fn new_session(&mut self) {
-        self.new_session_in(self.tree.root.clone());
     }
 
     /// In the files: the directory under the cursor, or the one that holds
@@ -827,81 +668,27 @@ impl App {
         }
     }
 
-    /// Ask for the file under the cursor to be opened in the user's editor:
-    /// in a file or diff at the cursor's line, from a list at its top.
-    fn edit_under_cursor(&mut self) {
-        let row = self.windows[self.focus].row;
-        let target = match (self.focus, &self.view) {
-            (MAIN, Some(View::File(file))) => Some((file.path().to_path_buf(), row + 1)),
-            (MAIN, Some(View::Diff(diff, root))) => {
-                Some((root.join(&diff.file.path), diff.line_at(row)))
-            }
-            (SIDE, _) if self.in_files() => self
-                .tree
-                .entry(row)
-                .filter(|entry| !entry.is_dir)
-                .map(|entry| (entry.path.clone(), 1)),
-            (SIDE, _) => {
-                let root = self.changes.git.as_ref().map(|git| &git.root);
-                let change = self.changes.change(row);
-                root.zip(change)
-                    .map(|(root, change)| (root.join(&change.path), 1))
-            }
-            _ => None,
-        };
-        if let Some((path, line)) = target {
-            self.edit_file(path, line);
-        }
-    }
-
-    fn edit_file(&mut self, path: PathBuf, line: usize) {
-        // A file that was deleted has nothing to edit.
-        if !path.is_file() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            return self.message = format!("{name} is not there to edit");
-        }
-        self.edit = Some((path, line));
-    }
-
-    /// Ask which directory to start a session in, beginning from the one
-    /// under the cursor in the files, or else where the current session is.
-    fn ask_where(&mut self) {
+    /// Where `:tabnew` starts a session: in the folder under the cursor in the
+    /// files, or else where the current session is.
+    fn here(&self) -> PathBuf {
         let saved = self.session(self.current).map(|s| s.saved.dir.clone());
-        let here = self.folder_under_cursor();
-        let dir = here.or_else(|| self.shell().and_then(Shell::cwd)).or(saved);
-        self.prompt = Some(Prompt::new(dir.unwrap_or_else(|| self.home.clone())));
+        let dir = self.folder_under_cursor();
+        let dir = dir.or_else(|| self.shell().and_then(Shell::cwd)).or(saved);
+        dir.unwrap_or_else(|| self.home.clone())
     }
 
-    /// A key typed at the prompt. With Ctrl, `j` and `k` (or `n` and `p`)
-    /// move through the matches, `l` steps into one and `h` back out; Tab
-    /// completes, Enter starts the session and Esc gives up.
-    fn on_prompt(&mut self, key: KeyEvent) {
-        let Some(prompt) = &mut self.prompt else {
-            return;
+    /// The folder `text` names, `~` being the home folder, and a relative
+    /// path being from where `:tabnew` would start.
+    fn folder(&self, text: &str) -> Option<PathBuf> {
+        let home = env::var_os("HOME").map(PathBuf::from);
+        let path = match (text.strip_prefix('~'), home) {
+            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                home.join(rest.trim_start_matches('/'))
+            }
+            _ => PathBuf::from(text),
         };
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        match key.code {
-            KeyCode::Esc => self.prompt = None,
-            KeyCode::Char('c' | 'g') if ctrl => self.prompt = None,
-            KeyCode::Char('u') if ctrl => prompt.clear(),
-            KeyCode::Char('w' | 'h') if ctrl => prompt.delete_segment(),
-            KeyCode::Char('j' | 'n') if ctrl => prompt.select(1),
-            KeyCode::Char('k' | 'p') if ctrl => prompt.select(-1),
-            KeyCode::Char('l') if ctrl => prompt.complete(),
-            KeyCode::Char(_) if ctrl || alt => {}
-            KeyCode::Char(c) => prompt.insert(c.encode_utf8(&mut [0; 4])),
-            KeyCode::Backspace => prompt.backspace(),
-            KeyCode::Tab => prompt.complete(),
-            KeyCode::Enter => match prompt.dir() {
-                Some(dir) => {
-                    self.prompt = None;
-                    self.new_session_in(dir);
-                }
-                None => prompt.note = "not a directory".into(),
-            },
-            _ => {}
-        }
+        let path = fs::canonicalize(self.here().join(path)).ok()?;
+        path.is_dir().then_some(path)
     }
 
     fn new_session_in(&mut self, dir: PathBuf) {
@@ -953,7 +740,7 @@ impl App {
     /// nothing to put away, quit, as vim does when its last window closes:
     /// the sessions come back next time.
     fn close_view(&mut self) {
-        if self.focus != TOP && self.view.take().is_some() {
+        if self.view.take().is_some() {
             self.reset_main(true);
         } else {
             self.should_quit = true;
@@ -1002,90 +789,40 @@ impl App {
         }
     }
 
-    /// Keys while a search or a command is being typed on the bottom row.
+    /// Keys while a command is being typed on the bottom row.
     fn on_line(&mut self, key: KeyEvent) {
-        let Some((kind, mut text)) = self.line.take() else {
+        let Some(mut text) = self.line.take() else {
             return;
         };
         match key.code {
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
             KeyCode::Backspace if !text.is_empty() => drop(text.pop()),
-            KeyCode::Enter if kind == ':' => return self.command(text.trim()),
-            // With nothing typed, the last search again.
-            KeyCode::Enter => {
-                if !text.is_empty() {
-                    self.search.0 = text;
-                }
-                self.search.1 = kind == '?';
-                return self.find(true);
-            }
+            KeyCode::Enter => return self.command(text.trim()),
             // Esc, or Backspace on nothing, gives up.
             KeyCode::Esc | KeyCode::Backspace => return,
             _ => {}
         }
-        self.line = Some((kind, text));
+        self.line = Some(text);
     }
 
     /// Run what was typed after `:`, of the little that has a meaning here.
     fn command(&mut self, text: &str) {
         match text {
             "q" | "q!" | "wq" | "x" => self.close_view(),
-            "qa" | "qa!" => self.should_quit = true,
-            "tabn" | "tabnext" => self.cycle_session(1),
-            "tabp" | "tabprevious" => self.cycle_session(-1),
-            "tabc" | "tabclose" => self.close_session(),
             "files" => self.show_in_side(Side::Files),
             "changes" => self.show_in_side(Side::Changes),
-            "e" | "edit" => self.edit_under_cursor(),
-            _ if text.starts_with("e ") || text.starts_with("edit ") => {
-                let name = text.split_once(' ').map_or("", |(_, name)| name.trim());
-                self.edit_file(self.tree.root.join(name), 1);
-            }
-            // Where to start it, asked in the box; a folder given is used as
-            // it is, if it is one.
-            "tabnew" => self.ask_where(),
+            "tabnew" => self.new_session_in(self.here()),
             _ if text.starts_with("tabnew ") => {
-                self.ask_where();
-                if let Some(prompt) = &mut self.prompt {
-                    prompt.clear();
-                    prompt.insert(text["tabnew ".len()..].trim());
-                    if let Some(dir) = prompt.dir() {
-                        self.prompt = None;
-                        self.new_session_in(dir);
-                    }
+                let name = text["tabnew ".len()..].trim();
+                match self.folder(name) {
+                    Some(dir) => self.new_session_in(dir),
+                    None => self.message = format!("Not a folder: {name}"),
                 }
             }
             _ => match text.parse() {
                 Ok(line) => self.go_to(line),
                 Err(_) => self.message = format!("Not an editor command: {text}"),
             },
-        }
-    }
-
-    /// Go to the next row that has what was last searched for, or with
-    /// `onward` false the one before, round the ends. Capitals in it must
-    /// match; without any, either case does.
-    fn find(&mut self, onward: bool) {
-        let (pattern, back) = &self.search;
-        let Some(buffer) = self.shown(self.focus).filter(|_| !pattern.is_empty()) else {
-            return;
-        };
-        let (forward, fold) = (onward != *back, !pattern.contains(char::is_uppercase));
-        let (rows, row) = (buffer.line_count(), self.windows[self.focus].row);
-        let found = (1..=rows).find_map(|step| {
-            let at = (if forward {
-                row + step
-            } else {
-                row + rows - step
-            }) % rows;
-            let text = buffer.search_text(at);
-            let text = if fold { text.to_lowercase() } else { text };
-            let byte = text.find(pattern.as_str())?;
-            Some((at, Line::from(&text[..byte]).width()))
-        });
-        match found {
-            Some(at) => (self.windows[self.focus].row, self.windows[self.focus].col) = at,
-            None => self.message = format!("Pattern not found: {}", self.search.0),
         }
     }
 
@@ -1166,26 +903,17 @@ impl App {
         (window.row, window.col) = (cursor.row, cursor.col);
     }
 
-    /// Move focus to the window on that side of this one, if it is on screen.
-    /// The side column is right of the other two, which are one above the other.
+    /// Move focus to the window on that side of this one, if it is on screen:
+    /// the side column is right of the main window.
     fn focus_toward(&mut self, key: KeyCode) {
-        use KeyCode::{Char, Down, Left, Right, Up};
+        use KeyCode::{Char, Left, Right};
         let to = match (self.focus, key) {
-            (MAIN | TOP, Char('l') | Right) => SIDE,
-            (MAIN, Char('k') | Up) => TOP,
-            (TOP, Char('j') | Down) | (SIDE, Char('h') | Left) => MAIN,
+            (MAIN, Char('l') | Right) => SIDE,
+            (SIDE, Char('h') | Left) => MAIN,
             _ => return,
         };
         if self.windows[to].is_visible() {
             self.focus = to;
-            self.land();
-        }
-    }
-
-    /// On arriving in the session tabs, start on the current session's tab.
-    fn land(&mut self) {
-        if self.focus == TOP {
-            self.windows[TOP].col = self.tabs.current_col();
         }
     }
 
@@ -1195,17 +923,6 @@ impl App {
             self.side = side;
             let window = &mut self.windows[SIDE];
             (window.row, window.col, window.top) = (0, 0, 0);
-        }
-    }
-
-    fn focus_next(&mut self) {
-        let count = self.windows.len();
-        if let Some(next) = (1..=count)
-            .map(|step| (self.focus + step) % count)
-            .find(|&i| self.windows[i].is_visible())
-        {
-            self.focus = next;
-            self.land();
         }
     }
 }
@@ -1338,57 +1055,24 @@ pub mod tests {
         let mut app = app_running_sh(root.clone());
         escape(&mut app, "l");
         // Row 1 is `b/`; a file stands for the directory that holds it.
-        feed(&mut app, "j:tabnew\n\n");
+        feed(&mut app, "j:tabnew\n");
         assert_eq!(dir_of(&app, 1), root.join("b"));
         assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
         assert_eq!(app.shell().unwrap().cwd(), Some(root.join("b")));
-        assert_eq!(tabs(&app), " 1 shell │ 2 b: sh │ +");
+        assert_eq!(tabs(&app), " 1 shell │ 2 b: sh");
 
         escape(&mut app, "l");
-        feed(&mut app, "G:tabnew\n\n");
+        feed(&mut app, "G:tabnew\n");
         assert_eq!(dir_of(&app, 2), root);
-        assert_eq!(tabs(&app), " 1 shell │ 2 b: sh │ 3 sh │ +");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+        assert_eq!(tabs(&app), " 1 shell │ 2 b: sh │ 3 sh");
 
-    #[test]
-    fn the_prompt_takes_a_path_and_starts_a_session_there() {
-        let root = std::fs::canonicalize(tree::tests::fixture("app-prompt")).unwrap();
-        let mut app = app_running_sh(root.clone());
-
-        // It starts from the current session's directory and takes every key.
-        assert!(escape(&mut app, ":tabnew\n").is_empty());
-        let text = |app: &App| app.prompt.as_ref().unwrap().text.clone();
-        assert!(text(&app).ends_with("/"));
-        assert!(app.input_shell().is_none());
-        assert!(feed(&mut app, "b/x").is_empty());
-        app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert!(text(&app).ends_with("/b/d/"));
-
-        // The matches are moved through and stepped into without typing.
-        app.on_key(ctrl('h'));
-        assert!(text(&app).ends_with("/b/"));
-        app.on_key(ctrl('j'));
-        assert_eq!(app.prompt.as_ref().unwrap().selected, Some(0));
-        app.on_key(ctrl('l'));
-        assert!(text(&app).ends_with("/b/d/"));
-
-        // What is not a directory is refused, and the prompt stays.
-        feed(&mut app, "nowhere\n");
-        assert_eq!(app.prompt.as_ref().unwrap().note, "not a directory");
-        app.on_key(ctrl('w'));
-        feed(&mut app, "\n");
-        assert!(app.prompt.is_none());
-        assert_eq!(dir_of(&app, 1), root.join("b/d"));
-        assert_eq!(tabs(&app), " 1 shell │ 2 d: sh │ +");
-
-        // Esc gives up, back to the session.
-        escape(&mut app, ":tabnew\n");
-        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(app.prompt.is_none());
-        assert_eq!(app.session_terminals().len(), 2);
-        assert_eq!(feed(&mut app, "x"), b"x");
+        // From the session, in its folder or one named from there.
+        escape(&mut app, "N:tabnew\n");
+        assert_eq!(dir_of(&app, 3), root);
+        escape(&mut app, "N:tabnew b\n");
+        assert_eq!(dir_of(&app, 4), root.join("b"));
+        escape(&mut app, "N:tabnew nowhere\n");
+        assert_eq!(app.message, "Not a folder: nowhere");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1414,55 +1098,6 @@ pub mod tests {
     }
 
     #[test]
-    fn tabclose_ends_the_current_session_and_its_program() {
-        let root = std::fs::canonicalize(tree::tests::fixture("app-close")).unwrap();
-        let mut app = app_running_sh(root.clone());
-        // Started where the current one is, with Enter in the box.
-        escape(&mut app, ":tabnew\n\n");
-        escape(&mut app, ":tabnew\n\n");
-        let pid = app.shell().unwrap().pid.unwrap();
-        // A shell hung up on before it is ready to read can miss it, so the
-        // test waits for its prompt.
-        let ready = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(20));
-            !app.shell().unwrap().line_text(0).is_empty()
-        });
-        assert!(ready);
-        let running = |pid: u32| {
-            let ps = std::process::Command::new("ps")
-                .args(["-o", "stat=", "-p", &pid.to_string()])
-                .output()
-                .unwrap();
-            // A program that was hung up on lingers as a zombie until reaped.
-            let state = String::from_utf8_lossy(&ps.stdout);
-            ps.status.success() && !state.trim_start().starts_with('Z')
-        };
-        assert!(running(pid));
-
-        // The last tab gives way to the one before it, a middle one to the next.
-        escape(&mut app, ":tabc\n");
-        assert_eq!(tabs(&app), " 1 shell │ 2 sh │ +");
-        assert_eq!((app.shell().unwrap().id, app.mode()), (1, Mode::Terminal));
-        let gone = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(20));
-            !running(pid)
-        });
-        assert!(gone);
-        escape(&mut app, "N");
-        feed(&mut app, "1gt");
-        escape(&mut app, ":tabc\n");
-        assert_eq!(
-            (tabs(&app).as_str(), app.shell().unwrap().id),
-            (" 1 sh │ +", 1)
-        );
-        assert!(!app.should_quit);
-
-        escape(&mut app, ":tabclose\n");
-        assert!(app.should_quit);
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn terminal_mode_forwards_keys_to_the_shell() {
         let mut app = app("");
         assert_eq!(feed(&mut app, "ls:q\n"), b"ls:q\r");
@@ -1472,29 +1107,13 @@ pub mod tests {
     }
 
     #[test]
-    fn ctrl_w_and_ctrl_backslash_go_through_as_in_vim() {
+    fn ctrl_w_dot_sends_ctrl_w_and_ctrl_w_n_stops_typing_as_in_vim() {
         let mut app = app("");
         assert!(app.on_key(ctrl('w')).is_empty());
         assert_eq!(app.pending_mark(), Some("^W"));
         assert_eq!(feed(&mut app, "."), [0x17]);
-        app.on_key(ctrl('w'));
-        assert_eq!(app.on_key(ctrl('\\')), [0x1c]);
-        assert_eq!(app.on_key(ctrl('\\')), b"");
-        assert_eq!(feed(&mut app, "x"), b"\x1cx");
-        assert_eq!(feed(&mut app, ":"), b":");
-        app.on_key(ctrl('\\'));
-        app.on_key(ctrl('n'));
-        assert_eq!(app.mode(), Mode::Normal);
-    }
-
-    #[test]
-    fn jk_leaves_typing_and_a_j_before_anything_else_goes_through() {
-        let mut app = app("");
-        assert_eq!(feed(&mut app, "jajjx"), b"jajjx");
-        assert!(feed(&mut app, "j").is_empty());
-        assert!(app.j_due().is_some());
-        assert_eq!(app.send_j(), b"j");
-        assert_eq!(feed(&mut app, "jjk"), b"j");
+        assert_eq!(feed(&mut app, "jk:"), b"jk:");
+        escape(&mut app, "N");
         assert_eq!(app.mode(), Mode::Normal);
     }
 
@@ -1518,22 +1137,6 @@ pub mod tests {
         assert_eq!(at(&app), (0, 2));
         feed(&mut app, "e");
         assert_eq!(at(&app), (0, 3));
-    }
-
-    #[test]
-    fn yy_yanks_a_line_and_ctrl_w_quote_puts_it_while_typing() {
-        let mut app = app("hello");
-        escape(&mut app, "N");
-        feed(&mut app, "p");
-        assert_eq!(app.message, "Nothing in register \"");
-        feed(&mut app, "yy");
-        assert_eq!(
-            (app.register.as_str(), app.message.as_str()),
-            ("hello ", "1 line yanked")
-        );
-        feed(&mut app, "i");
-        assert_eq!(escape(&mut app, "\"\""), b"");
-        assert_eq!(app.mode(), Mode::Terminal);
     }
 
     #[test]
@@ -1584,7 +1187,7 @@ pub mod tests {
 
         escape(&mut app, "N");
         app.on_key(ctrl('w'));
-        feed(&mut app, "w");
+        feed(&mut app, "l");
         assert_eq!(app.focus, 1);
         app.on_key(ctrl('w'));
         feed(&mut app, "h");
@@ -1742,58 +1345,12 @@ pub mod tests {
         assert_eq!(at(&app).0, 4);
         feed(&mut app, "3gg");
         assert_eq!(at(&app).0, 2);
-        feed(&mut app, "50%");
-        assert_eq!(at(&app).0, 50);
-        // Half a page and a page take the text along with the cursor.
+        // Half a page takes the text along with the cursor.
         feed(&mut app, "gg");
         app.on_key(ctrl('d'));
         assert_eq!(at(&app), (2, 2));
-        app.on_key(ctrl('f'));
-        assert_eq!(at(&app), (6, 6));
-        app.on_key(ctrl('b'));
-        assert_eq!(at(&app), (2, 2));
-        // A line at a time, the cursor stays until its row leaves the view.
-        feed(&mut app, "j");
-        app.on_key(ctrl('e'));
-        assert_eq!(at(&app), (3, 3));
-        app.on_key(ctrl('y'));
-        assert_eq!(at(&app), (3, 2));
-        // The rows in view, and the cursor's row put where it is wanted.
-        feed(&mut app, "L");
-        assert_eq!(at(&app), (5, 2));
-        feed(&mut app, "zt");
-        assert_eq!(at(&app), (5, 5));
-        feed(&mut app, "zbH");
-        assert_eq!(at(&app), (2, 2));
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn a_search_goes_to_the_rows_that_match_and_round() {
-        let (mut app, root) = reading_a_long_file("app-search");
-        let row = |app: &App| app.windows[MAIN].row;
-        feed(&mut app, "/LINE 9");
-        assert_eq!(app.line, Some(('/', "LINE 9".into())));
-        // A capital must match; without one either case does.
-        feed(&mut app, "\n");
-        assert_eq!(
-            (row(&app), app.message.as_str()),
-            (0, "Pattern not found: LINE 9")
-        );
-        feed(&mut app, "/ne 9\n");
-        assert_eq!((row(&app), app.windows[MAIN].col), (8, 2));
-        feed(&mut app, "n");
-        assert_eq!(row(&app), 89);
-        feed(&mut app, "nnN");
-        assert_eq!(row(&app), 90);
-        // Backwards, and round the top.
-        feed(&mut app, "gg?100\n");
-        assert_eq!(row(&app), 99);
-
-        // In the tree the letters are a search too, not keys of its own.
-        escape(&mut app, "l");
-        feed(&mut app, "gg/deep\n");
-        assert_eq!(tabs(&app), " 1 shell │ +");
+        app.on_key(ctrl('u'));
+        assert_eq!(at(&app), (0, 0));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1817,12 +1374,8 @@ pub mod tests {
         feed(&mut app, ":qa");
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.line.is_none() && !app.should_quit);
-        // With nothing left to close, `:q` quits, as from vim's last window;
-        // so does `ZZ`, and from typing `Ctrl-w :q`.
-        escape(&mut app, ":q\n");
-        assert!(app.should_quit);
-        app.should_quit = false;
-        escape(&mut app, "NZZ");
+        // With nothing left to close, `:q` quits, as from vim's last window.
+        feed(&mut app, ":q\n");
         assert!(app.should_quit);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1857,11 +1410,9 @@ pub mod tests {
         assert_eq!(row(&app), 4);
         feed(&mut app, "[c");
         assert_eq!(row(&app), 1);
-        // A line number is of the file as it is now; a search reads both sides.
+        // A line number is of the file as it is now.
         feed(&mut app, "4G");
         assert_eq!(row(&app), 4);
-        feed(&mut app, "/old\n");
-        assert_eq!(row(&app), 1);
 
         // Past the last change is the next file, and there is none after it.
         let shown = |app: &App| match &app.view {
@@ -1870,42 +1421,6 @@ pub mod tests {
         };
         feed(&mut app, "G]c");
         assert_eq!((shown(&app).as_str(), app.windows[SIDE].row), ("b.rs", 2));
-        feed(&mut app, "]f");
-        assert_eq!(
-            (shown(&app).as_str(), app.message.as_str()),
-            ("b.rs", "No more changes")
-        );
-        feed(&mut app, "[f");
-        assert_eq!(shown(&app), "a.rs");
-    }
-
-    #[test]
-    fn colon_e_asks_for_the_file_under_the_cursor_or_named_in_the_editor() {
-        let root = tree::tests::fixture("app-edit");
-        let mut app = app_in(root.clone());
-        // From the tree, a file opens at its top, and a folder not at all.
-        escape(&mut app, "l");
-        feed(&mut app, "G:e\n");
-        assert_eq!(app.edit.take(), Some((root.join("a.txt"), 1)));
-        feed(&mut app, "gg:edit\n");
-        assert_eq!(app.edit, None);
-
-        // From a file being read, at the cursor's line.
-        feed(&mut app, "G\n");
-        escape(&mut app, "h");
-        feed(&mut app, "j:e\n");
-        assert_eq!(app.edit.take(), Some((root.join("a.txt"), 2)));
-        // A file named, from the folder of the files.
-        feed(&mut app, ":e b/c.txt\n");
-        assert_eq!(app.edit.take(), Some((root.join("b/c.txt"), 1)));
-
-        // A file that is gone is said to be.
-        std::fs::remove_file(root.join("a.txt")).unwrap();
-        feed(&mut app, ":e\n");
-        assert_eq!(app.edit, None);
-        assert_eq!(app.message, "a.txt is not there to edit");
-
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1933,11 +1448,6 @@ pub mod tests {
         assert!(app.pending_mark().is_some());
         feed(&mut app, "l");
         assert_eq!((app.focus, app.pending_mark()), (1, None));
-        // Some terminals send `Ctrl-\` as `Ctrl-4`.
-        escape(&mut app, "h");
-        app.on_key(ctrl('4'));
-        app.on_key(ctrl('n'));
-        assert_eq!(app.mode(), Mode::Normal);
     }
 
     #[test]
@@ -1960,10 +1470,10 @@ pub mod tests {
     #[test]
     fn tabs_show_sessions_and_switch_between_them() {
         let mut app = app("");
-        assert_eq!(tabs(&app), " 1 shell │ +");
+        assert_eq!(tabs(&app), " 1 shell");
 
         add_session(&mut app, 5);
-        assert_eq!(tabs(&app), " 1 shell │ 2 shell │ +");
+        assert_eq!(tabs(&app), " 1 shell │ 2 shell");
         assert_eq!(
             (app.focus, app.view.is_none(), app.mode()),
             (0, true, Mode::Terminal)
@@ -1973,27 +1483,7 @@ pub mod tests {
         // A session's tab carries the title its program sets.
         app.on_term_event(5, TermEvent::Title(" fix the bug ".into()));
         app.sync();
-        assert_eq!(tabs(&app), " 1 shell │ 2 fix the bug │ +");
-
-        // Up from the main window is the tab row, starting on the current tab.
-        escape(&mut app, "k");
-        assert_eq!((app.focus, app.mode()), (2, Mode::Normal));
-        assert_eq!(app.windows[2].col, 11);
-        // `h` and `l` go from tab to tab; Enter shows the session under the cursor.
-        feed(&mut app, "lh");
-        assert_eq!(app.windows[2].col, 11);
-        feed(&mut app, "hh\n");
-        assert_eq!(
-            (app.focus, app.view.is_none(), app.mode()),
-            (0, true, Mode::Terminal)
-        );
-        assert_eq!(app.shell().unwrap().id, 0);
-        assert_eq!(feed(&mut app, "x"), b"x");
-
-        // Down from the tabs is the main window again.
-        escape(&mut app, "k");
-        escape(&mut app, "j");
-        assert_eq!(app.focus, 0);
+        assert_eq!(tabs(&app), " 1 shell │ 2 fix the bug");
     }
 
     #[test]
@@ -2004,15 +1494,18 @@ pub mod tests {
         let current = |app: &App| app.shell().unwrap().id;
         app.show_session(0);
 
-        // While typing, after the escape key, as in a terminal in vim.
-        escape(&mut app, "gt");
+        escape(&mut app, "N");
+        feed(&mut app, "gt");
         assert_eq!((current(&app), app.mode()), (5, Mode::Terminal));
-        escape(&mut app, "gt");
-        escape(&mut app, "gt");
+        escape(&mut app, "N");
+        feed(&mut app, "gt");
+        escape(&mut app, "N");
+        feed(&mut app, "gt");
         assert_eq!(current(&app), 0);
-        escape(&mut app, "gT");
+        escape(&mut app, "N");
+        feed(&mut app, "gT");
         assert_eq!(current(&app), 6);
-        // In Normal mode, with a count for which tab.
+        // With a count, for which tab.
         escape(&mut app, "N");
         feed(&mut app, "9gt");
         assert_eq!(current(&app), 6);
@@ -2031,22 +1524,12 @@ pub mod tests {
     }
 
     #[test]
-    fn qa_quits_with_the_sessions_still_open() {
-        let mut app = app("");
-        add_session(&mut app, 5);
-
-        escape(&mut app, ":qa\n");
-        assert!(app.should_quit);
-        assert_eq!(tabs(&app), " 1 shell │ 2 shell │ +");
-    }
-
-    #[test]
     fn a_session_that_ends_leaves_the_tabs_and_the_last_one_ends_the_app() {
         let mut app = app("");
         add_session(&mut app, 5);
 
         app.on_term_event(5, TermEvent::Exit);
-        assert_eq!(tabs(&app), " 1 shell │ +");
+        assert_eq!(tabs(&app), " 1 shell");
         assert_eq!((app.shell().unwrap().id, app.mode()), (0, Mode::Terminal));
         // Its second exit notice, and events from unknown terminals, are ignored.
         app.on_term_event(5, TermEvent::Exit);
