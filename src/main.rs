@@ -39,6 +39,13 @@ use watch::{Change, Watch};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("vilu {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mut terminal = ratatui::init();
     let _ = execute!(io::stdout(), EnableBracketedPaste);
     let result = run(&mut terminal).await;
