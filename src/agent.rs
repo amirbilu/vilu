@@ -108,9 +108,10 @@ impl Agent {
         args
     }
 
-    /// The conversation the agent's process `pid` is in now, and the
-    /// directory it belongs to, as it may have moved on to another.
-    pub fn current(self, pid: u32) -> Option<(String, PathBuf)> {
+    /// The conversation the agent's process `pid` is in now, the directory
+    /// it belongs to, as it may have moved on to another, and whether the
+    /// agent is at work in it.
+    pub fn current(self, pid: u32) -> Option<(String, PathBuf, bool)> {
         match self {
             // `/clear` and `/resume` change it under us; Claude Code notes the
             // current one in a file named after its process.
@@ -154,11 +155,12 @@ fn claude_dir() -> Option<PathBuf> {
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".claude")))
 }
 
-fn session_note(note: &[u8]) -> Option<(String, PathBuf)> {
+fn session_note(note: &[u8]) -> Option<(String, PathBuf, bool)> {
     let note: serde_json::Value = serde_json::from_slice(note).ok()?;
     let id = note.get("sessionId")?.as_str()?;
     let dir = note.get("cwd")?.as_str()?;
-    Some((id.to_string(), PathBuf::from(dir)))
+    let busy = note.get("status").and_then(|status| status.as_str()) == Some("busy");
+    Some((id.to_string(), PathBuf::from(dir), busy))
 }
 
 /// Whether Claude Code has a conversation saved under this session id.
@@ -222,7 +224,10 @@ mod tests {
     #[test]
     fn the_running_conversation_is_read_from_claude_codes_note() {
         let note = br#"{"pid": 7, "sessionId": "abc", "cwd": "/work", "status": "idle"}"#;
-        assert_eq!(session_note(note), Some(("abc".into(), "/work".into())));
+        assert_eq!(
+            session_note(note),
+            Some(("abc".into(), "/work".into(), false))
+        );
         assert_eq!(session_note(b"{}"), None);
     }
 

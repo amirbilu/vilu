@@ -2,7 +2,7 @@
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line};
 
-use crate::theme::{ACTIVE_TAB, BAR, DIVIDER, INACTIVE_TAB};
+use crate::theme::{ACTIVE_TAB, BAR, CHANGES, DIVIDER, INACTIVE_TAB};
 
 /// Longer session names are cut to this many characters.
 const MAX_NAME: usize = 24;
@@ -12,6 +12,8 @@ pub struct Row {
     pub name: String,
     /// The session the main window shows, or last showed.
     pub current: bool,
+    /// Its agent stopped while it was out of sight.
+    pub waiting: bool,
 }
 
 #[derive(Default)]
@@ -41,7 +43,8 @@ impl Sessions {
     }
 
     /// Paint the tab bar into `area`: the current session's tab filled in,
-    /// the others dim, with a divider after each.
+    /// the others dim, with a divider after each. One that stopped out of
+    /// sight is filled in the color of the changes.
     pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
         if top > 0 || area.height == 0 {
             return;
@@ -54,9 +57,10 @@ impl Sessions {
             if start >= width {
                 break;
             }
-            let style = match row.current {
-                true => Style::new().fg(BAR).bg(ACTIVE_TAB).bold(),
-                false => Style::new().fg(INACTIVE_TAB).bg(BAR),
+            let style = match (row.waiting, row.current) {
+                (true, _) => Style::new().fg(BAR).bg(CHANGES).bold(),
+                (false, true) => Style::new().fg(BAR).bg(ACTIVE_TAB).bold(),
+                (false, false) => Style::new().fg(INACTIVE_TAB).bg(BAR),
             };
             let x = area.x + start as u16;
             buf.set_stringn(x, area.y, &label, width - start, style);
@@ -78,6 +82,7 @@ mod tests {
         let row = |name: &str, current| Row {
             name: name.into(),
             current,
+            waiting: false,
         };
         Sessions {
             rows: vec![row("claude", false), row("fix the bug", true)],
@@ -109,5 +114,11 @@ mod tests {
         );
         assert_eq!((buf[(12, 0)].fg, buf[(12, 0)].bg), (BAR, ACTIVE_TAB));
         assert_eq!(buf[(39, 0)].bg, BAR);
+
+        // A tab whose agent stopped out of sight stands out.
+        let mut sessions = sessions;
+        sessions.rows[0].waiting = true;
+        sessions.render(&mut buf, area, 0);
+        assert_eq!((buf[(1, 0)].fg, buf[(1, 0)].bg), (BAR, CHANGES));
     }
 }

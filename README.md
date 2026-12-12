@@ -22,6 +22,8 @@ the prompt. All in your terminal, with vim's modes and keys.
 
 - **Sessions as tabs.** Real terminals running Claude Code, in any folder.
   Quit, come back, and every conversation is right where you left it.
+- **No agent waits unnoticed.** A tab turns yellow and the bell rings when its
+  agent stops while you are looking elsewhere.
 - **Live, side-by-side diffs.** Every change since your branch left `main`,
   syntax highlighted, updating while the agent is still typing.
 - **Point, then ask.** `V` to pick lines, `y` to yank, `p` to drop

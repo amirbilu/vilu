@@ -51,6 +51,30 @@ enum Pending {
 struct Session {
     shell: Shell,
     saved: Saved,
+    /// Whether its agent is at work, and whether it has stopped since the
+    /// session was last looked at: done, or waiting for an answer.
+    busy: bool,
+    waiting: bool,
+}
+
+impl Session {
+    fn new(shell: Shell, saved: Saved) -> Session {
+        Session {
+            shell,
+            saved,
+            busy: false,
+            waiting: false,
+        }
+    }
+
+    /// Note whether the agent is at work. Says whether it has just stopped
+    /// with the session out of sight, which is when to say so.
+    fn hears(&mut self, busy: bool, shown: bool) -> bool {
+        let stopped = self.busy && !busy && !shown;
+        self.busy = busy;
+        self.waiting |= stopped;
+        stopped
+    }
 }
 
 /// What the main window shows in the session's place.
@@ -74,6 +98,11 @@ pub struct App {
     current: usize,
     /// The file or diff that the main window shows in the session's place.
     pub view: Option<View>,
+    /// The diff last put away, by repository and path, and the cursor's row
+    /// and the top row it was left at, to come back to.
+    left: Option<(PathBuf, String, usize, usize)>,
+    /// Set when a session out of sight stops, for the terminal's bell.
+    pub bell: bool,
     pub tree: Tree,
     /// The changes in the repository the current session is in.
     pub changes: Changes,
@@ -193,7 +222,10 @@ impl App {
             ..State::default()
         };
         let agent = Agent::of(&self.command);
-        for Session { shell, saved } in &mut self.sessions {
+        let shown = self.view.is_none().then_some(self.current);
+        for session in &mut self.sessions {
+            let shown = shown == Some(session.shell.id);
+            let Session { shell, saved, .. } = &mut *session;
             if shell.id == self.current {
                 state.current = state.sessions.len();
             }
@@ -206,8 +238,9 @@ impl App {
                         .pid
                         .zip(agent)
                         .and_then(|(pid, agent)| agent.current(pid));
-                    if let Some((id, dir)) = current {
+                    if let Some((id, dir, busy)) = current {
                         (saved.id, saved.dir) = (Some(id), dir);
+                        self.bell |= session.hears(busy, shown);
                     }
                 }
                 // Anything else is reopened where it has got to.
@@ -217,7 +250,7 @@ impl App {
                     }
                 }
             }
-            state.sessions.push(saved.clone());
+            state.sessions.push(session.saved.clone());
         }
         Some(state)
     }
@@ -233,9 +266,11 @@ impl App {
         let terminal = shell.id;
         let mut app = App {
             home: saved.dir.clone(),
-            sessions: vec![Session { shell, saved }],
+            sessions: vec![Session::new(shell, saved)],
             current: terminal,
             view: None,
+            left: None,
+            bell: false,
             tree,
             changes: Changes::default(),
             tabs: Sessions::default(),
@@ -380,9 +415,16 @@ impl App {
     /// Bring the tab row up to date, then every window's cursor and view in
     /// line with what it shows.
     pub fn sync(&mut self) {
+        // The session in sight has been looked at.
+        if self.view.is_none()
+            && let Some(session) = self.session_mut(self.current)
+        {
+            session.waiting = false;
+        }
         let row = |session: &Session| sessions::Row {
             name: label(&session.saved, &self.home),
             current: session.shell.id == self.current,
+            waiting: session.waiting,
         };
         self.tabs.rows = self.sessions.iter().map(row).collect();
         // A selection lasts as long as the main window is being read.
@@ -558,7 +600,7 @@ impl App {
         if self.session(terminal).is_none() {
             return;
         }
-        if self.view.take().is_some() || self.current != terminal {
+        if self.put_away() || self.current != terminal {
             self.reset_main(true);
         }
         self.current = terminal;
@@ -705,7 +747,7 @@ impl App {
     fn add_session(&mut self, shell: Shell, saved: Saved) {
         self.next_terminal = self.next_terminal.max(shell.id + 1);
         let terminal = shell.id;
-        self.sessions.push(Session { shell, saved });
+        self.sessions.push(Session::new(shell, saved));
         self.show_session(terminal);
     }
 
@@ -730,9 +772,29 @@ impl App {
             return;
         };
         let diff = Diff::new(file.clone(), git::diff(&root, &file, against.as_deref()));
-        // Reading starts at the first change, wherever in the file it is.
+        // Reading starts at the first change, wherever in the file it is,
+        // or where this diff was left when it was last put away.
         let start = diff.first_change();
+        let left = self
+            .left
+            .take()
+            .filter(|left| left.0 == root && left.1 == file.path);
         self.show_view(View::Diff(diff, root), start);
+        if let Some((.., row, top)) = left {
+            let window = &mut self.windows[MAIN];
+            (window.row, window.top) = (row, top);
+        }
+    }
+
+    /// Take the file or diff out of the main window, keeping a diff's place.
+    /// Says whether there was one.
+    fn put_away(&mut self) -> bool {
+        let view = self.view.take();
+        if let Some(View::Diff(diff, root)) = &view {
+            let window = &self.windows[MAIN];
+            self.left = Some((root.clone(), diff.file.path.clone(), window.row, window.top));
+        }
+        view.is_some()
     }
 
     /// Put away the file or diff being looked at, from it or from the list
@@ -740,7 +802,7 @@ impl App {
     /// nothing to put away, quit, as vim does when its last window closes:
     /// the sessions come back next time.
     fn close_view(&mut self) {
-        if self.view.take().is_some() {
+        if self.put_away() {
             self.reset_main(true);
         } else {
             self.should_quit = true;
@@ -1378,6 +1440,53 @@ pub mod tests {
         feed(&mut app, ":q\n");
         assert!(app.should_quit);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_session_that_stops_out_of_sight_is_marked_until_it_is_looked_at() {
+        let mut app = app("");
+        add_session(&mut app, 5);
+        let waiting =
+            |app: &App| -> Vec<bool> { app.tabs.rows.iter().map(|r| r.waiting).collect() };
+        // At work and then not, in sight and out of it.
+        assert!(!app.sessions[1].hears(true, true));
+        assert!(!app.sessions[1].hears(false, true));
+        assert!(!app.sessions[0].hears(true, false));
+        assert!(app.sessions[0].hears(false, false));
+        assert!(!app.sessions[0].hears(false, false));
+        app.sync();
+        assert_eq!(waiting(&app), [true, false]);
+        escape(&mut app, "N");
+        feed(&mut app, "gt");
+        assert_eq!(waiting(&app), [false, false]);
+    }
+
+    #[test]
+    fn a_diff_put_away_is_come_back_to_where_it_was_left() {
+        let mut app = app("");
+        let file = Change {
+            status: 'M',
+            path: "a.rs".into(),
+        };
+        app.changes.git = Some(Git {
+            project: "project".into(),
+            branch: "main".into(),
+            root: "/srv/project".into(),
+            base: None,
+            against: None,
+            files: vec![file.clone()],
+        });
+        let lines: Vec<String> = (0..9).map(|n| format!(" line {n}")).collect();
+        app.view = Some(View::Diff(Diff::new(file, lines), "/srv/project".into()));
+        app.windows[MAIN].insert = false;
+        feed(&mut app, "5G:q\n");
+        assert!(app.view.is_none());
+        let left = app.left.clone().unwrap();
+        assert_eq!((left.1.as_str(), left.2), ("a.rs", 5));
+        // The first row of the changes is their heading.
+        app.show_diff(1);
+        assert_eq!(app.windows[MAIN].row, 5);
+        assert!(app.left.is_none());
     }
 
     #[test]

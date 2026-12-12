@@ -26,6 +26,7 @@ use crossterm::{
     cursor::SetCursorStyle,
     event::{DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind},
     execute,
+    style::Print,
 };
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
@@ -167,6 +168,10 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 tree_stale = false;
                 app.refresh_file();
                 persist(&mut app, state_file.as_deref(), &mut saved);
+                // An agent that stopped in a tab out of sight rings the bell.
+                if std::mem::take(&mut app.bell) {
+                    execute!(io::stdout(), Print('\x07'))?;
+                }
             }
             Some((dir, git, diff)) = git_news.recv() => {
                 git_busy = false;
