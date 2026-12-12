@@ -35,9 +35,8 @@ pub enum Motion {
     Last,
 }
 
+#[derive(Clone, Copy)]
 pub struct Window {
-    /// Index into the app's buffers.
-    pub buffer: usize,
     /// Cursor row in the buffer and display column in that row.
     pub row: usize,
     pub col: usize,
@@ -53,9 +52,8 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(buffer: usize, place: Place) -> Window {
+    pub fn new(place: Place) -> Window {
         Window {
-            buffer,
             row: 0,
             col: 0,
             top: 0,
@@ -145,19 +143,14 @@ pub fn layout(area: Rect, windows: &mut [Window]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{buffer::Kind, tree};
-
-    fn tree_buffer() -> Buffer {
-        Buffer {
-            kind: Kind::Tree(tree::tests::sample()),
-        }
-    }
+    use crate::tree;
 
     #[test]
     fn motions_stay_inside_the_buffer() {
         // Rows: "/srv/project", "src/", "  main.rs", "Cargo.toml".
-        let buffer = tree_buffer();
-        let mut window = Window::new(0, Place::Main);
+        let tree = tree::tests::sample();
+        let buffer = Buffer::Tree(&tree);
+        let mut window = Window::new(Place::Main);
         window.area = Rect::new(0, 0, 20, 10);
 
         window.apply(Motion::Down(1), &buffer);
@@ -176,8 +169,9 @@ mod tests {
 
     #[test]
     fn view_scrolls_to_keep_the_cursor_visible() {
-        let buffer = tree_buffer();
-        let mut window = Window::new(0, Place::Main);
+        let tree = tree::tests::sample();
+        let buffer = Buffer::Tree(&tree);
+        let mut window = Window::new(Place::Main);
         window.area = Rect::new(0, 0, 20, 2);
 
         window.apply(Motion::Last, &buffer);
@@ -191,9 +185,9 @@ mod tests {
     #[test]
     fn layout_places_the_tabs_the_main_window_and_the_side_column() {
         let mut windows = [
-            Window::new(0, Place::Main),
-            Window::new(1, Place::Side),
-            Window::new(2, Place::Top),
+            Window::new(Place::Main),
+            Window::new(Place::Side),
+            Window::new(Place::Top),
         ];
         layout(Rect::new(0, 0, 100, 20), &mut windows);
         assert_eq!(windows[2].area, Rect::new(0, 0, 68, 1));

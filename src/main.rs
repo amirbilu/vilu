@@ -129,8 +129,9 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 if git_age >= if watch.is_some() { 40 } else { 4 } {
                     (tree_stale, git_stale) = (true, true);
                 }
-                let wanted = git_stale || cwd != shell_cwd || app.diff_is_plain();
-                if !git_busy && wanted {
+                // Kept until git can be asked, in case it is busy now.
+                git_stale |= cwd != shell_cwd || app.diff_is_plain();
+                if !git_busy && git_stale {
                     (git_busy, git_age, git_stale) = (true, 0, false);
                     let (dir, results) = (cwd.clone(), git_results.clone());
                     // A diff on screen is read again too, to follow the file.
@@ -147,19 +148,17 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                         let _ = results.send((dir, git, diff));
                     });
                 }
-                if let Some(tree) = app.tree_mut() {
-                    if let Some(dir) = &cwd
-                        && cwd != shell_cwd
-                    {
-                        if *dir != tree.root {
-                            *tree = Tree::new(dir.clone());
-                        }
-                        shell_cwd = cwd;
-                    } else if tree_stale {
-                        tree.rescan();
+                if let Some(dir) = &cwd
+                    && cwd != shell_cwd
+                {
+                    if *dir != app.tree.root {
+                        app.tree = Tree::new(dir.clone());
                     }
-                    tree_stale = false;
+                    shell_cwd = cwd;
+                } else if tree_stale {
+                    app.tree.rescan();
                 }
+                tree_stale = false;
                 app.refresh_file();
                 app.expire_prefix(std::time::Instant::now());
                 persist(&mut app, state_file.as_deref(), &mut saved);
@@ -190,9 +189,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             event = term_events.recv() => {
                 // Where the files are not watched, output from a session is
                 // the hint that they may have changed.
-                let tree_watched = watch.as_ref().is_some_and(|watch| {
-                    app.tree_mut().is_some_and(|tree| watch.covers(&tree.root))
-                });
+                let tree_watched = watch.as_ref().is_some_and(|watch| watch.covers(&app.tree.root));
                 tree_stale |= !tree_watched;
                 git_stale |= watch.is_none();
                 // Handle everything queued before redrawing once.

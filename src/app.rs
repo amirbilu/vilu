@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -15,7 +14,7 @@ use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 
 use crate::{
-    buffer::{Buffer, Kind},
+    buffer::Buffer,
     changes::Changes,
     diff::Diff,
     file::File,
@@ -34,6 +33,11 @@ pub const PREFIX: char = 'b';
 /// How long the prefix key waits for the key after it.
 const PREFIX_WAIT: Duration = Duration::from_secs(1);
 
+/// The windows: the main one, the side column and the tab row.
+pub const MAIN: usize = 0;
+pub const SIDE: usize = 1;
+pub const TOP: usize = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Keys go to the terminal in the focused window.
@@ -48,9 +52,39 @@ enum Pending {
     CtrlW,
 }
 
+/// A running session, and what is saved about it.
+struct Session {
+    shell: Shell,
+    saved: Saved,
+}
+
+/// What the main window shows in the session's place.
+pub enum View {
+    File(File),
+    Diff(Diff),
+}
+
+/// Which of its two lists the side column shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Changes,
+    Files,
+}
+
 pub struct App {
-    pub buffers: Vec<Buffer>,
-    pub windows: Vec<Window>,
+    /// The sessions, in tab order.
+    sessions: Vec<Session>,
+    /// The terminal id of the session the main window shows, or last showed.
+    current: usize,
+    /// The file or diff that the main window shows in the session's place.
+    pub view: Option<View>,
+    pub tree: Tree,
+    changes: Changes,
+    /// The tab row, which `sync` keeps in step with the sessions.
+    tabs: Sessions,
+    pub side: Side,
+    /// The main window, the side column and the tab row.
+    pub windows: [Window; 3],
     /// Index of the focused window.
     pub focus: usize,
     /// When the prefix key was pressed, while the key after it is awaited.
@@ -65,10 +99,6 @@ pub struct App {
     home: PathBuf,
     /// What a new session runs, or `None` when the user's shell stands in for it.
     command: Option<Vec<String>>,
-    /// What is saved about each session, by terminal id.
-    saved: HashMap<usize, Saved>,
-    /// The terminal id of the session the main window shows, or last showed.
-    current_session: usize,
     /// Where terminals send their events, and the id for the next terminal.
     events: Events,
     next_terminal: usize,
@@ -135,10 +165,9 @@ impl App {
         app.show_session(terminals[current.min(terminals.len() - 1)]);
         // The tree lists where the current session is now.
         if let Some(cwd) = app.shell().and_then(Shell::cwd)
-            && let Some(tree) = app.tree_mut()
-            && tree.root != cwd
+            && app.tree.root != cwd
         {
-            *tree = Tree::new(cwd);
+            app.tree = Tree::new(cwd);
         }
         app.message = message;
         Ok((app, receiver))
@@ -152,11 +181,8 @@ impl App {
             command,
             ..State::default()
         };
-        for shell in self.buffers.iter().filter_map(Buffer::shell) {
-            let Some(saved) = self.saved.get_mut(&shell.id) else {
-                continue;
-            };
-            if shell.id == self.current_session {
+        for Session { shell, saved } in &mut self.sessions {
+            if shell.id == self.current {
                 state.current = state.sessions.len();
             }
             match saved.id {
@@ -182,28 +208,23 @@ impl App {
 
     fn assemble(
         shell: Shell,
-        plan: Saved,
+        saved: Saved,
         tree: Tree,
-        windows: Vec<Window>,
+        windows: [Window; 3],
         events: Events,
         command: Option<Vec<String>>,
     ) -> App {
         let terminal = shell.id;
         let mut app = App {
-            buffers: vec![
-                Buffer {
-                    kind: Kind::Terminal(shell),
-                },
-                Buffer {
-                    kind: Kind::Tree(tree),
-                },
-                Buffer {
-                    kind: Kind::Sessions(Sessions::default()),
-                },
-                Buffer {
-                    kind: Kind::Changes(Changes::default()),
-                },
-            ],
+            home: saved.dir.clone(),
+            sessions: vec![Session { shell, saved }],
+            current: terminal,
+            view: None,
+            tree,
+            changes: Changes::default(),
+            tabs: Sessions::default(),
+            // The side column starts on the changes; the files are its other face.
+            side: Side::Changes,
             windows,
             focus: MAIN,
             prefix_at: None,
@@ -211,10 +232,7 @@ impl App {
             should_quit: false,
             pending: None,
             prompt: None,
-            home: plan.dir.clone(),
             command,
-            saved: HashMap::from([(terminal, plan)]),
-            current_session: terminal,
             events,
             next_terminal: terminal + 1,
         };
@@ -224,12 +242,10 @@ impl App {
 
     /// Handle an event from the terminal with this id.
     pub fn on_term_event(&mut self, id: usize, event: TermEvent) {
-        let Some(index) = self.session_buffer(id) else {
+        let Some(session) = self.session_mut(id) else {
             return;
         };
-        let Some(shell) = self.buffers[index].shell() else {
-            return;
-        };
+        let shell = &session.shell;
         match event {
             // The emulator's replies to queries from programs in the terminal.
             TermEvent::PtyWrite(text) => shell.write(text.into_bytes()),
@@ -253,51 +269,46 @@ impl App {
             // A session is listed under the title its program sets.
             TermEvent::Title(title) => {
                 let title = title.trim();
-                if let Some(saved) = self.saved.get_mut(&id)
-                    && !title.is_empty()
-                {
-                    saved.name = title.to_string();
+                if !title.is_empty() {
+                    session.saved.name = title.to_string();
                 }
             }
-            // A program that ends gives its window back. The app lives as
-            // long as it has a session.
-            TermEvent::ChildExit(_) | TermEvent::Exit => {
-                self.close_buffer(index);
-                self.should_quit = !self.buffers.iter().any(|buffer| buffer.shell().is_some());
-            }
+            // A program that ends gives its tab back.
+            TermEvent::ChildExit(_) | TermEvent::Exit => self.remove_session(id),
             _ => {}
         }
     }
 
-    /// Remove a buffer. If the main window showed it, it goes back to a session.
-    fn close_buffer(&mut self, index: usize) {
-        self.buffers.remove(index);
-        let orphaned = self.windows[MAIN].buffer == index;
-        for window in &mut self.windows {
-            if window.buffer > index {
-                window.buffer -= 1;
+    fn session(&self, terminal: usize) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.shell.id == terminal)
+    }
+
+    fn session_mut(&mut self, terminal: usize) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|s| s.shell.id == terminal)
+    }
+
+    /// Drop a session and its tab. If it was the current one, the first of
+    /// the others is. The app lives as long as it has a session.
+    fn remove_session(&mut self, terminal: usize) {
+        self.sessions.retain(|s| s.shell.id != terminal);
+        if self.current == terminal
+            && let Some(first) = self.sessions.first()
+        {
+            self.current = first.shell.id;
+            if self.view.is_none() {
+                self.reset_main(true);
             }
         }
-        if orphaned {
-            // Out of range, so `show` sees a change of buffer.
-            self.windows[MAIN].buffer = usize::MAX;
-            self.show(MAIN, self.fallback_buffer());
-        }
+        self.should_quit = self.sessions.is_empty();
         self.sync();
     }
 
-    /// The buffer of the session with this terminal id.
-    fn session_buffer(&self, terminal: usize) -> Option<usize> {
-        let is_it = |buffer: &Buffer| buffer.shell().is_some_and(|shell| shell.id == terminal);
-        self.buffers.iter().position(is_it)
-    }
-
-    /// What the main window shows when its buffer is gone: the current
-    /// session, else any session.
-    fn fallback_buffer(&self) -> usize {
-        self.session_buffer(self.current_session)
-            .or_else(|| self.buffers.iter().position(|b| b.shell().is_some()))
-            .unwrap_or(0)
+    /// Start the main window afresh on something else: a session, which
+    /// takes keys straight away, or a file or diff, which does not.
+    fn reset_main(&mut self, insert: bool) {
+        let window = &mut self.windows[MAIN];
+        window.insert = insert;
+        (window.row, window.col, window.top) = (0, 0, 0);
     }
 
     pub fn mode(&self) -> Mode {
@@ -311,12 +322,13 @@ impl App {
     /// Lay the windows out on a screen of this size.
     pub fn set_area(&mut self, area: Rect) {
         window::layout(area, &mut self.windows);
-        for window in &self.windows {
-            if window.is_visible()
-                && let Kind::Terminal(shell) = &mut self.buffers[window.buffer].kind
-            {
-                shell.resize(size_of(window.area));
-            }
+        let main = self.windows[MAIN];
+        let current = self.current;
+        if main.is_visible()
+            && self.view.is_none()
+            && let Some(session) = self.session_mut(current)
+        {
+            session.shell.resize(size_of(main.area));
         }
         if !self.windows[self.focus].is_visible() {
             self.focus = MAIN;
@@ -324,51 +336,52 @@ impl App {
         self.sync();
     }
 
-    /// Bring the session list up to date, then every window's cursor and
-    /// view in line with its buffer.
+    /// What a window shows. Nothing in the main window once the last
+    /// session has gone.
+    pub fn shown(&self, window: usize) -> Option<Buffer<'_>> {
+        Some(match (window, &self.view, self.side) {
+            (MAIN, Some(View::File(file)), _) => Buffer::File(file),
+            (MAIN, Some(View::Diff(diff)), _) => Buffer::Diff(diff),
+            (MAIN, None, _) => Buffer::Terminal(self.shell()?),
+            (SIDE, _, Side::Changes) => Buffer::Changes(&self.changes),
+            (SIDE, _, Side::Files) => Buffer::Tree(&self.tree),
+            _ => Buffer::Sessions(&self.tabs),
+        })
+    }
+
+    /// Change a window in the light of what it shows.
+    fn with_window(&mut self, at: usize, change: impl FnOnce(&mut Window, &Buffer)) {
+        let mut window = self.windows[at];
+        if let Some(buffer) = self.shown(at) {
+            change(&mut window, &buffer);
+        }
+        self.windows[at] = window;
+    }
+
+    /// Bring the tab row up to date, then every window's cursor and view in
+    /// line with what it shows.
     pub fn sync(&mut self) {
-        let rows: Vec<sessions::Row> = self
-            .buffers
-            .iter()
-            .filter_map(|buffer| {
-                let terminal = buffer.shell()?.id;
-                Some(sessions::Row {
-                    terminal,
-                    name: label(self.saved.get(&terminal)?, &self.home),
-                    current: terminal == self.current_session,
-                })
-            })
-            .collect();
-        let list = self
-            .buffers
-            .iter_mut()
-            .find_map(|buffer| match &mut buffer.kind {
-                Kind::Sessions(sessions) => Some(sessions),
-                _ => None,
-            });
-        if let Some(sessions) = list {
-            sessions.rows = rows;
-        }
-        for window in &mut self.windows {
-            window.sync(&self.buffers[window.buffer]);
+        let row = |session: &Session| sessions::Row {
+            terminal: session.shell.id,
+            name: label(&session.saved, &self.home),
+            current: session.shell.id == self.current,
+        };
+        self.tabs.rows = self.sessions.iter().map(row).collect();
+        for at in [MAIN, SIDE, TOP] {
+            self.with_window(at, |window, buffer| window.sync(buffer));
         }
     }
 
-    /// The current session's terminal, or failing that any session's.
+    /// The current session's terminal.
     pub fn shell(&self) -> Option<&Shell> {
-        self.buffers[self.fallback_buffer()].shell()
+        self.session(self.current).map(|session| &session.shell)
     }
 
-    /// The shell that keys and pastes go to: the focused window's, in
-    /// Terminal mode, unless the prompt is taking them.
+    /// The shell that keys and pastes go to: the session in the main window,
+    /// in Terminal mode, unless the prompt is taking them.
     pub fn input_shell(&self) -> Option<&Shell> {
-        let window = &self.windows[self.focus];
-        let shell = self.buffers[window.buffer].shell();
-        shell.filter(|_| window.insert && self.prompt.is_none())
-    }
-
-    pub fn tree_mut(&mut self) -> Option<&mut Tree> {
-        self.buffers.iter_mut().find_map(Buffer::tree_mut)
+        let typing = self.focus == MAIN && self.windows[MAIN].insert && self.prompt.is_none();
+        self.shell().filter(|_| typing && self.view.is_none())
     }
 
     /// Handle a key press. Returns the bytes to send to the input shell, if any.
@@ -440,7 +453,10 @@ impl App {
             (Pending::Prefix, KeyCode::Char('c')) => self.new_session(),
             (Pending::Prefix, KeyCode::Char('C')) => self.ask_where(),
             (Pending::Prefix, KeyCode::Char('d')) => self.close_session(),
-            (Pending::Prefix, KeyCode::Char('t')) => self.toggle_side(),
+            (Pending::Prefix, KeyCode::Char('t')) => self.show_in_side(match self.side {
+                Side::Changes => Side::Files,
+                Side::Files => Side::Changes,
+            }),
             // Leaves with the sessions still saved, to be restored next time.
             (Pending::Prefix, KeyCode::Char('q')) => self.should_quit = true,
             (Pending::Prefix, KeyCode::Char('n')) => self.cycle_session(1),
@@ -469,14 +485,14 @@ impl App {
             return;
         }
         // In the session tabs, left and right go from tab to tab.
-        let window = &mut self.windows[self.focus];
-        if let Kind::Sessions(sessions) = &self.buffers[window.buffer].kind {
+        if self.focus == TOP {
+            let window = &mut self.windows[TOP];
             match key.code {
                 KeyCode::Char('h') | KeyCode::Left => {
-                    return window.col = sessions.step(window.col, false);
+                    return window.col = self.tabs.step(window.col, false);
                 }
                 KeyCode::Char('l') | KeyCode::Right => {
-                    return window.col = sessions.step(window.col, true);
+                    return window.col = self.tabs.step(window.col, true);
                 }
                 _ => {}
             }
@@ -490,68 +506,76 @@ impl App {
             KeyCode::Char('$') => self.motion(Motion::LineEnd),
             KeyCode::Char('G') => self.motion(Motion::Last),
             KeyCode::Char('g') => self.pending = Some(Pending::G),
-            KeyCode::Char('i' | 'a') => {
-                let window = &mut self.windows[self.focus];
-                window.insert = self.buffers[window.buffer].shell().is_some();
+            // Back to typing, where there is a session to type in.
+            KeyCode::Char('i' | 'a') if self.focus == MAIN => {
+                self.windows[MAIN].insert = self.view.is_none();
             }
             KeyCode::Enter | KeyCode::Char('o') => self.open_under_cursor(),
             KeyCode::Char('q') => self.close_view(),
             KeyCode::Char('-') => self.tree_up(),
             KeyCode::Char('s') => self.session_under_cursor(),
             // In the side column: the files, or the changes.
-            KeyCode::Char('f') if self.focus == SIDE => self.show_in_side(false),
-            KeyCode::Char('c') if self.focus == SIDE => self.show_in_side(true),
+            KeyCode::Char('f') if self.focus == SIDE => self.show_in_side(Side::Files),
+            KeyCode::Char('c') if self.focus == SIDE => self.show_in_side(Side::Changes),
             _ => {}
         }
+    }
+
+    /// Whether the cursor is in the list of files.
+    fn in_files(&self) -> bool {
+        self.focus == SIDE && self.side == Side::Files
     }
 
     /// Act on the row under the cursor: a directory opens or closes, a file
     /// is shown, a change shows its diff, a tab shows its session.
     fn open_under_cursor(&mut self) {
-        let window = &self.windows[self.focus];
-        let (row, col) = (window.row, window.col);
-        match &mut self.buffers[window.buffer].kind {
-            Kind::Tree(tree) => {
-                let Some(entry) = tree.entry(row) else {
+        let Window { row, col, .. } = self.windows[self.focus];
+        match self.focus {
+            SIDE if self.in_files() => {
+                let Some(entry) = self.tree.entry(row) else {
                     return;
                 };
                 let path = entry.path.clone();
                 if entry.is_dir {
-                    tree.toggle(&path);
+                    self.tree.toggle(&path);
                 } else {
                     self.open_file(&path);
                 }
             }
-            Kind::Sessions(sessions) => match sessions.tab_at(col) {
+            SIDE => self.show_diff(row),
+            TOP => match self.tabs.tab_at(col) {
                 Tab::Session(terminal) => self.show_session(terminal),
                 Tab::New => self.new_session(),
             },
-            Kind::Changes(_) => self.show_diff(row),
             _ => {}
         }
     }
 
     /// The terminal ids of the sessions, in tab order.
     fn session_terminals(&self) -> Vec<usize> {
-        let shells = self.buffers.iter().filter_map(Buffer::shell);
-        shells.map(|shell| shell.id).collect()
+        self.sessions.iter().map(|s| s.shell.id).collect()
     }
 
     /// Show the session `delta` tabs along from the current one, wrapping round.
     fn cycle_session(&mut self, delta: isize) {
         let sessions = self.session_terminals();
-        if let Some(at) = sessions.iter().position(|&id| id == self.current_session) {
+        if let Some(at) = sessions.iter().position(|&id| id == self.current) {
             let to = (at as isize + delta).rem_euclid(sessions.len() as isize);
             self.show_session(sessions[to as usize]);
         }
     }
 
-    /// Show the session with this terminal id in the main window and focus it.
+    /// Show the session with this terminal id in the main window and focus
+    /// it. A file or diff that was there is put away.
     fn show_session(&mut self, terminal: usize) {
-        if let Some(buffer) = self.session_buffer(terminal) {
-            self.show(MAIN, buffer);
-            self.focus = MAIN;
+        if self.session(terminal).is_none() {
+            return;
         }
+        if self.view.take().is_some() || self.current != terminal {
+            self.reset_main(true);
+        }
+        self.current = terminal;
+        self.focus = MAIN;
     }
 
     /// End the current session: its program is hung up on and its tab goes,
@@ -559,38 +583,33 @@ impl App {
     /// vilu with it.
     fn close_session(&mut self) {
         let sessions = self.session_terminals();
-        let Some(at) = sessions.iter().position(|&id| id == self.current_session) else {
+        let Some(at) = sessions.iter().position(|&id| id == self.current) else {
             return;
         };
-        if let Some(index) = self.session_buffer(self.current_session) {
-            self.close_buffer(index);
-        }
-        match sessions
+        self.remove_session(self.current);
+        if let Some(&next) = sessions
             .get(at + 1)
             .or(at.checked_sub(1).map(|i| &sessions[i]))
         {
-            Some(&next) => self.show_session(next),
-            None => self.should_quit = true,
+            self.show_session(next);
         }
     }
 
     /// Start another session, in the directory the tree shows.
     fn new_session(&mut self) {
-        let tree = self.tree_mut().map(|tree| tree.root.clone());
-        self.new_session_in(tree.unwrap_or_default());
+        self.new_session_in(self.tree.root.clone());
     }
 
-    /// In the tree: start a session in the directory under the cursor, or
+    /// In the files: start a session in the directory under the cursor, or
     /// the one that holds the file there.
     fn session_under_cursor(&mut self) {
-        let window = &self.windows[self.focus];
-        let Kind::Tree(tree) = &self.buffers[window.buffer].kind else {
+        if !self.in_files() {
             return;
-        };
-        let dir = match tree.entry(window.row) {
+        }
+        let dir = match self.tree.entry(self.windows[SIDE].row) {
             Some(entry) if entry.is_dir => Some(entry.path.as_path()),
             Some(entry) => entry.path.parent(),
-            None => Some(tree.root.as_path()),
+            None => Some(self.tree.root.as_path()),
         };
         if let Some(dir) = dir.map(Path::to_path_buf) {
             self.new_session_in(dir);
@@ -600,9 +619,8 @@ impl App {
     /// Ask which directory to start a session in, beginning from where the
     /// current session is.
     fn ask_where(&mut self) {
-        let saved = self.saved.get(&self.current_session);
-        let dir = self.shell().and_then(Shell::cwd);
-        let dir = dir.or_else(|| Some(saved?.dir.clone()));
+        let saved = self.session(self.current).map(|s| s.saved.dir.clone());
+        let dir = self.shell().and_then(Shell::cwd).or(saved);
         self.prompt = Some(Prompt::new(dir.unwrap_or_else(|| self.home.clone())));
     }
 
@@ -655,37 +673,25 @@ impl App {
     fn add_session(&mut self, shell: Shell, saved: Saved) {
         self.next_terminal = self.next_terminal.max(shell.id + 1);
         let terminal = shell.id;
-        self.buffers.push(Buffer {
-            kind: Kind::Terminal(shell),
-        });
-        self.saved.insert(terminal, saved);
+        self.sessions.push(Session { shell, saved });
         self.show_session(terminal);
     }
 
-    /// In a tree: list the parent directory, with the cursor on where we were.
+    /// In the files: list the parent directory, with the cursor on where we were.
     fn tree_up(&mut self) {
-        let window = &mut self.windows[self.focus];
-        if let Some(tree) = self.buffers[window.buffer].tree_mut()
-            && let Some(row) = tree.go_up()
+        if self.in_files()
+            && let Some(row) = self.tree.go_up()
         {
-            window.row = row;
-            window.col = 0;
+            let window = &mut self.windows[SIDE];
+            (window.row, window.col) = (row, 0);
         }
-    }
-
-    fn changes(&self) -> Option<&Changes> {
-        self.buffers.iter().find_map(|buffer| match &buffer.kind {
-            Kind::Changes(changes) => Some(changes),
-            _ => None,
-        })
     }
 
     /// Show the diff of the change on `row` in the main window, leaving the
     /// cursor in the list to go on to the next.
     fn show_diff(&mut self, row: usize) {
-        let change = self.changes().and_then(|changes| {
-            let git = changes.git.as_ref()?;
-            let change = changes.change(row)?.clone();
+        let change = self.changes.git.as_ref().and_then(|git| {
+            let change = self.changes.change(row)?.clone();
             Some((git.root.clone(), change, git.against.clone()))
         });
         let Some((root, file, against)) = change else {
@@ -694,19 +700,14 @@ impl App {
         let diff = Diff::new(file.clone(), git::diff(&root, &file, against.as_deref()));
         // Reading starts at the first change, wherever in the file it is.
         let start = diff.first_change();
-        self.show_view(Kind::Diff(diff), start);
+        self.show_view(View::Diff(diff), start);
     }
 
     /// Put away the file or diff being looked at, from it or from the list
     /// it was picked in; the main window goes back to the session.
     fn close_view(&mut self) {
-        let focused = &self.buffers[self.windows[self.focus].buffer].kind;
-        let near = matches!(
-            focused,
-            Kind::Diff(_) | Kind::File(_) | Kind::Changes(_) | Kind::Tree(_)
-        );
-        if let (true, Some(buffer)) = (near, self.view_buffer()) {
-            self.close_buffer(buffer);
+        if self.focus != TOP && self.view.take().is_some() {
+            self.reset_main(true);
         }
     }
 
@@ -714,16 +715,12 @@ impl App {
     /// change, the commit it is a change from, and the stamp of the lines
     /// now shown.
     pub fn diff_shown(&self) -> Option<(PathBuf, Change, Option<String>, u64)> {
-        let buffer = self.view_buffer()?;
-        let Kind::Diff(diff) = &self.buffers[buffer].kind else {
+        let Some(View::Diff(diff)) = &self.view else {
             return None;
         };
-        let git = self.changes()?.git.as_ref()?;
-        let on_screen = self.windows[MAIN].buffer == buffer;
-        on_screen.then(|| {
-            let (root, against) = (git.root.clone(), git.against.clone());
-            (root, diff.file.clone(), against, diff.stamp)
-        })
+        let git = self.changes.git.as_ref()?;
+        let (root, against) = (git.root.clone(), git.against.clone());
+        Some((root, diff.file.clone(), against, diff.stamp))
     }
 
     /// Whether a diff was just opened and is waiting for its syntax colors.
@@ -734,8 +731,7 @@ impl App {
     /// Put a newer reading of the diff in its place, if it is of the file
     /// that is still open.
     pub fn set_diff(&mut self, new: Diff) {
-        if let Some(buffer) = self.view_buffer()
-            && let Kind::Diff(diff) = &mut self.buffers[buffer].kind
+        if let Some(View::Diff(diff)) = &mut self.view
             && diff.file == new.file
         {
             *diff = new;
@@ -747,7 +743,7 @@ impl App {
     /// tree to go on to another.
     fn open_file(&mut self, path: &Path) {
         match File::open(path) {
-            Ok(file) => self.show_view(Kind::File(file), 0),
+            Ok(file) => self.show_view(View::File(file), 0),
             Err(err) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 self.message = format!("Cannot open {name}: {err}");
@@ -755,157 +751,75 @@ impl App {
         }
     }
 
-    /// The buffer for looking at a file or a diff. There is one, which the
-    /// next thing looked at takes over.
-    fn view_buffer(&self) -> Option<usize> {
-        let is_view = |buffer: &Buffer| matches!(buffer.kind, Kind::Diff(_) | Kind::File(_));
-        self.buffers.iter().position(is_view)
-    }
-
-    /// Put `kind` in the main window with the cursor on `row`.
-    fn show_view(&mut self, kind: Kind, row: usize) {
-        let view = Buffer { kind };
-        let buffer = match self.view_buffer() {
-            Some(buffer) => {
-                self.buffers[buffer] = view;
-                buffer
-            }
-            None => {
-                self.buffers.push(view);
-                self.buffers.len() - 1
-            }
-        };
-        self.show(MAIN, buffer);
+    /// Put a file or diff in the main window with the cursor on `row`. There
+    /// is one such view, which the next thing looked at takes over.
+    fn show_view(&mut self, view: View, row: usize) {
+        self.view = Some(view);
+        self.reset_main(false);
         let window = &mut self.windows[MAIN];
-        (window.row, window.col, window.top) = (row, 0, row.saturating_sub(3));
+        (window.row, window.top) = (row, row.saturating_sub(3));
         self.sync();
     }
 
     /// Read the file on show again if it was written since.
     pub fn refresh_file(&mut self) {
-        if let Some(buffer) = self.view_buffer()
-            && let Kind::File(file) = &self.buffers[buffer].kind
+        if let Some(View::File(file)) = &self.view
             && let Some(file) = file.reread()
         {
-            self.buffers[buffer].kind = Kind::File(file);
+            self.view = Some(View::File(file));
             self.sync();
         }
     }
 
-    /// Point a window at a buffer. A session becomes the current one and
-    /// takes keys straight away.
-    fn show(&mut self, window: usize, buffer: usize) {
-        let shell = self.buffers[buffer].shell();
-        if let Some(shell) = shell {
-            self.current_session = shell.id;
-        }
-        let window = &mut self.windows[window];
-        if window.buffer != buffer {
-            window.buffer = buffer;
-            window.insert = shell.is_some();
-            (window.row, window.col, window.top) = (0, 0, 0);
-        }
-    }
-
     fn motion(&mut self, motion: Motion) {
-        let window = &mut self.windows[self.focus];
-        window.apply(motion, &self.buffers[window.buffer]);
+        self.with_window(self.focus, |window, buffer| window.apply(motion, buffer));
     }
 
     /// Leave Terminal mode, starting the cursor where the terminal's own is.
     fn enter_normal(&mut self) {
-        let window = &mut self.windows[self.focus];
-        if !window.insert {
+        let Some(cursor) = self.input_shell().map(Shell::cursor) else {
             return;
-        }
+        };
+        let window = &mut self.windows[MAIN];
         window.insert = false;
-        if let Some(shell) = self.buffers[window.buffer].shell() {
-            let cursor = shell.cursor();
-            window.row = cursor.row;
-            window.col = cursor.col;
-        }
+        (window.row, window.col) = (cursor.row, cursor.col);
     }
 
-    /// Move focus to the nearest visible window on that side of this one.
+    /// Move focus to the window on that side of this one, if it is on screen.
+    /// The side column is right of the other two, which are one above the other.
     fn focus_toward(&mut self, direction: Direction) {
-        let from = self.windows[self.focus].area;
-        // Where the cursor is on screen: of two windows equally near, the
-        // one level with the cursor wins.
-        let window = &self.windows[self.focus];
-        let line = window.row.saturating_sub(window.top) as u16;
-        let y = (from.y + line).min(from.bottom().saturating_sub(1));
-        let x = (from.x + window.col as u16).min(from.right().saturating_sub(1));
-        let gap = |low: u16, high: u16, at: u16| match at {
-            at if at < low => low - at,
-            at if at >= high => at + 1 - high,
-            _ => 0,
+        let to = match (self.focus, direction) {
+            (MAIN | TOP, Direction::Right) => SIDE,
+            (MAIN, Direction::Up) => TOP,
+            (TOP, Direction::Down) | (SIDE, Direction::Left) => MAIN,
+            _ => return,
         };
-        // How far away a window is, if it lies in that direction: first along
-        // the direction, then across it.
-        let distance = |to: Rect| -> Option<(u16, u16)> {
-            let (across_x, across_y) = (gap(to.x, to.right(), x), gap(to.y, to.bottom(), y));
-            let beside = to.y < from.bottom() && from.y < to.bottom();
-            let in_line = to.x < from.right() && from.x < to.right();
-            match direction {
-                Direction::Left if beside => Some((from.x.checked_sub(to.right())?, across_y)),
-                Direction::Right if beside => Some((to.x.checked_sub(from.right())?, across_y)),
-                Direction::Up if in_line => Some((from.y.checked_sub(to.bottom())?, across_x)),
-                Direction::Down if in_line => Some((to.y.checked_sub(from.bottom())?, across_x)),
-                _ => None,
-            }
-        };
-        let nearest = (0..self.windows.len())
-            .filter(|&i| i != self.focus && self.windows[i].is_visible())
-            .filter_map(|i| Some((distance(self.windows[i].area)?, i)))
-            .min();
-        // Left of the side column is the main window, even from its top row,
-        // which is level with the tabs.
-        let leaving_side = self.focus == SIDE && matches!(direction, Direction::Left);
-        let nearest = if leaving_side {
-            Some(MAIN)
-        } else {
-            nearest.map(|(_, i)| i)
-        };
-        if let Some(window) = nearest {
-            self.focus = window;
+        if self.windows[to].is_visible() {
+            self.focus = to;
             self.land();
         }
     }
 
     /// On arriving in the session tabs, start on the current session's tab.
     fn land(&mut self) {
-        let window = &mut self.windows[self.focus];
-        if let Kind::Sessions(sessions) = &self.buffers[window.buffer].kind {
-            window.col = sessions.current_col();
+        if self.focus == TOP {
+            self.windows[TOP].col = self.tabs.current_col();
         }
     }
 
     /// Show in the list of changes the repository the current session is in.
     pub fn set_status(&mut self, git: Option<Git>) {
-        for buffer in &mut self.buffers {
-            if let Kind::Changes(changes) = &mut buffer.kind {
-                changes.git = git.clone();
-            }
-        }
-    }
-
-    /// Switch the side column between the changes and the files.
-    fn toggle_side(&mut self) {
-        let shown = &self.buffers[self.windows[SIDE].buffer].kind;
-        self.show_in_side(!matches!(shown, Kind::Changes(_)));
+        self.changes.git = git;
     }
 
     /// Show the changes in the side column, or else the files.
-    fn show_in_side(&mut self, changes: bool) {
-        let wanted = |buffer: &Buffer| match buffer.kind {
-            Kind::Changes(_) => changes,
-            Kind::Tree(_) => !changes,
-            _ => false,
-        };
-        if let Some(buffer) = self.buffers.iter().position(wanted) {
-            self.show(SIDE, buffer);
-            self.sync();
+    fn show_in_side(&mut self, side: Side) {
+        if self.side != side {
+            self.side = side;
+            let window = &mut self.windows[SIDE];
+            (window.row, window.col, window.top) = (0, 0, 0);
         }
+        self.sync();
     }
 
     fn focus_next(&mut self) {
@@ -928,19 +842,10 @@ enum Direction {
     Down,
 }
 
-/// Where `initial_windows` puts the main window and the side column.
-const MAIN: usize = 0;
-const SIDE: usize = 1;
-
 /// The first session, focused and taking keys, beside the side column and
 /// under the session tabs.
-fn initial_windows(area: Rect) -> Vec<Window> {
-    let mut windows = vec![
-        Window::new(0, Place::Main),
-        // The side column starts on the changes; the tree is its other face.
-        Window::new(3, Place::Side),
-        Window::new(2, Place::Top),
-    ];
+fn initial_windows(area: Rect) -> [Window; 3] {
+    let mut windows = [Place::Main, Place::Side, Place::Top].map(Window::new);
     windows[MAIN].insert = true;
     window::layout(area, &mut windows);
     windows
@@ -976,7 +881,7 @@ pub mod tests {
         let events = mpsc::unbounded_channel().0;
         let mut app = App::assemble(shell, plan, tree::tests::sample(), windows, events, None);
         // Most tests are about the files, the side column's other face.
-        app.toggle_side();
+        app.show_in_side(Side::Files);
         app
     }
 
@@ -989,20 +894,30 @@ pub mod tests {
     }
 
     fn tabs(app: &App) -> String {
-        let is_tabs = |buffer: &&Buffer| matches!(buffer.kind, Kind::Sessions(_));
-        app.buffers.iter().find(is_tabs).unwrap().line_text(0)
+        app.tabs.line_text(0)
+    }
+
+    /// The directory of the session with this terminal id.
+    fn dir_of(app: &App, terminal: usize) -> PathBuf {
+        app.session(terminal).unwrap().saved.dir.clone()
+    }
+
+    /// A row of what the main window shows, and how many rows there are.
+    fn main_row(app: &App, row: usize) -> (String, usize) {
+        let buffer = app.shown(MAIN).unwrap();
+        (buffer.line_text(row), buffer.line_count())
     }
 
     /// As `app`, with the tree listing the real directory `root`.
     fn app_in(root: std::path::PathBuf) -> App {
         let mut app = app("");
-        *app.tree_mut().unwrap() = Tree::new(root);
+        app.tree = Tree::new(root);
         app
     }
 
     fn tree_rows(app: &App) -> Vec<String> {
-        (0..app.buffers[1].line_count())
-            .map(|row| app.buffers[1].line_text(row))
+        (0..app.tree.line_count())
+            .map(|row| app.tree.line_text(row))
             .collect()
     }
 
@@ -1034,7 +949,7 @@ pub mod tests {
     fn app_running_sh(root: std::path::PathBuf) -> App {
         let mut app = app_in(root.clone());
         app.command = Some(vec!["sh".into()]);
-        app.saved.get_mut(&0).unwrap().dir = root.clone();
+        app.sessions[0].saved.dir = root.clone();
         app.home = root;
         app
     }
@@ -1046,14 +961,14 @@ pub mod tests {
         prefix(&mut app, "l");
         // Row 1 is `b/`; a file stands for the directory that holds it.
         feed(&mut app, "js");
-        assert_eq!(app.saved[&1].dir, root.join("b"));
+        assert_eq!(dir_of(&app, 1), root.join("b"));
         assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
         assert_eq!(app.shell().unwrap().cwd(), Some(root.join("b")));
         assert_eq!(tabs(&app), " 1 shell │ 2 b: sh │ +");
 
         prefix(&mut app, "l");
         feed(&mut app, "Gs");
-        assert_eq!(app.saved[&2].dir, root);
+        assert_eq!(dir_of(&app, 2), root);
         assert_eq!(tabs(&app), " 1 shell │ 2 b: sh │ 3 sh │ +");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1087,7 +1002,7 @@ pub mod tests {
         app.on_key(ctrl('w'));
         feed(&mut app, "\n");
         assert!(app.prompt.is_none());
-        assert_eq!(app.saved[&1].dir, root.join("b/d"));
+        assert_eq!(dir_of(&app, 1), root.join("b/d"));
         assert_eq!(tabs(&app), " 1 shell │ 2 d: sh │ +");
 
         // Esc gives up, back to the session.
@@ -1106,6 +1021,13 @@ pub mod tests {
         prefix(&mut app, "c");
         prefix(&mut app, "c");
         let pid = app.shell().unwrap().pid.unwrap();
+        // A shell hung up on before it is ready to read can miss it, so the
+        // test waits for its prompt.
+        let ready = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            !app.shell().unwrap().line_text(0).is_empty()
+        });
+        assert!(ready);
         let running = |pid: u32| {
             let status = std::fs::read_to_string(format!("/proc/{pid}/stat"));
             // A program that was hung up on lingers as a zombie until reaped.
@@ -1230,7 +1152,7 @@ pub mod tests {
         assert_eq!(tree_rows(&app)[1..], ["b/", ".hidden", "a.txt"]);
         feed(&mut app, "ojo");
         assert_eq!(tree_rows(&app)[3], "    deep.txt");
-        assert_eq!((app.focus, app.buffers.len()), (1, 4));
+        assert_eq!((app.focus, app.view.is_none()), (1, true));
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1242,8 +1164,8 @@ pub mod tests {
         prefix(&mut app, "l");
         feed(&mut app, "G\n");
         // The file is in the main window; the cursor stays in the tree.
-        assert_eq!((app.focus, app.windows[0].buffer), (1, 4));
-        assert_eq!(app.buffers[4].line_text(1), "    world");
+        assert_eq!((app.focus, app.view.is_some()), (1, true));
+        assert_eq!(main_row(&app, 1).0, "    world");
         prefix(&mut app, "h");
         feed(&mut app, "j$");
         assert_eq!((app.windows[0].row, app.windows[0].col), (1, 8));
@@ -1252,9 +1174,9 @@ pub mod tests {
         // Another file takes its place, and `q` gives the session back.
         prefix(&mut app, "l");
         feed(&mut app, "ko");
-        assert_eq!((app.buffers.len(), app.buffers[4].line_count()), (5, 1));
+        assert_eq!((app.view.is_some(), main_row(&app, 0).1), (true, 1));
         feed(&mut app, "q");
-        assert_eq!((app.buffers.len(), app.windows[0].buffer), (4, 0));
+        assert!(app.view.is_none());
         prefix(&mut app, "h");
         assert_eq!(app.mode(), Mode::Terminal);
         assert_eq!(feed(&mut app, "x"), b"x");
@@ -1273,7 +1195,7 @@ pub mod tests {
             "{}",
             app.message
         );
-        assert_eq!(app.buffers.len(), 4);
+        assert!(app.view.is_none());
         // The next key clears the message.
         feed(&mut app, "k");
         assert_eq!(app.message, "");
@@ -1304,13 +1226,13 @@ pub mod tests {
         let mut app = app_in(root.join("b"));
         prefix(&mut app, "l");
         feed(&mut app, "-");
-        assert_eq!(app.tree_mut().unwrap().root, root);
-        assert_eq!(app.buffers[1].line_text(app.windows[1].row), "b/");
+        assert_eq!(app.tree.root, root);
+        assert_eq!(app.tree.line_text(app.windows[1].row), "b/");
         // Outside a tree the key does nothing.
         prefix(&mut app, "h");
         prefix(&mut app, "[");
         feed(&mut app, "-\n");
-        assert_eq!(app.tree_mut().unwrap().root, root);
+        assert_eq!(app.tree.root, root);
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1323,8 +1245,8 @@ pub mod tests {
         add_session(&mut app, 5);
         assert_eq!(tabs(&app), " 1 shell │ 2 shell │ +");
         assert_eq!(
-            (app.focus, app.windows[0].buffer, app.mode()),
-            (0, 4, Mode::Terminal)
+            (app.focus, app.view.is_none(), app.mode()),
+            (0, true, Mode::Terminal)
         );
         assert_eq!(app.shell().unwrap().id, 5);
 
@@ -1342,8 +1264,8 @@ pub mod tests {
         assert_eq!(app.windows[2].col, 11);
         feed(&mut app, "hh\n");
         assert_eq!(
-            (app.focus, app.windows[0].buffer, app.mode()),
-            (0, 0, Mode::Terminal)
+            (app.focus, app.view.is_none(), app.mode()),
+            (0, true, Mode::Terminal)
         );
         assert_eq!(app.shell().unwrap().id, 0);
         assert_eq!(feed(&mut app, "x"), b"x");
@@ -1404,7 +1326,7 @@ pub mod tests {
 
         app.on_term_event(5, TermEvent::Exit);
         assert_eq!(tabs(&app), " 1 shell │ +");
-        assert_eq!((app.windows[0].buffer, app.mode()), (0, Mode::Terminal));
+        assert_eq!((app.shell().unwrap().id, app.mode()), (0, Mode::Terminal));
         // Its second exit notice, and events from unknown terminals, are ignored.
         app.on_term_event(5, TermEvent::Exit);
         app.on_term_event(7, TermEvent::Exit);
@@ -1417,9 +1339,8 @@ pub mod tests {
     #[test]
     fn the_side_column_shows_the_changes_or_the_files() {
         let mut app = app("");
-        let shows_changes =
-            |app: &App| matches!(app.buffers[app.windows[1].buffer].kind, Kind::Changes(_));
-        app.toggle_side();
+        let shows_changes = |app: &App| app.side == Side::Changes;
+        app.show_in_side(Side::Changes);
         assert!(shows_changes(&app));
 
         // From anywhere after the prefix, or with `f` and `c` inside the column.
@@ -1453,26 +1374,26 @@ pub mod tests {
         prefix(&mut app, "l");
         feed(&mut app, "jj\n");
         // The diff is in the main window; the cursor stays in the list.
-        assert_eq!((app.focus, app.windows[0].buffer), (1, 4));
-        assert_eq!(app.buffers[4].line_text(0), "? b.txt");
+        assert_eq!((app.focus, app.view.is_some()), (1, true));
+        assert_eq!(main_row(&app, 0).0, "? b.txt");
         assert_eq!(app.diff_shown().unwrap().1, file('?', "b.txt"));
         assert!(app.diff_is_plain());
 
         // Another file takes its place, and fresh lines replace old ones.
         feed(&mut app, "k\n");
         assert_eq!(
-            (app.buffers.len(), app.buffers[4].line_text(0)),
-            (5, "M a.txt".into())
+            (app.view.is_some(), main_row(&app, 0).0),
+            (true, "M a.txt".into())
         );
         app.set_diff(Diff::new(file('?', "b.txt"), vec!["+stale".into(); 5]));
         app.set_diff(Diff::new(
             file('M', "a.txt"),
             vec!["+fresh".into(), "+lines".into()],
         ));
-        assert_eq!(app.buffers[4].line_count(), 3);
+        assert_eq!(main_row(&app, 0).1, 3);
 
         feed(&mut app, "q");
-        assert_eq!((app.buffers.len(), app.windows[0].buffer), (4, 0));
+        assert!(app.view.is_none());
         assert_eq!(app.diff_shown(), None);
     }
 }

@@ -176,29 +176,27 @@ fn list(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Ent
         .max_depth(Some(1))
         .hidden(false)
         .filter_entry(|entry| entry.file_name() != ".git")
-        .sort_by_file_path(|a, b| {
-            b.is_dir()
-                .cmp(&a.is_dir())
-                .then_with(|| a.file_name().cmp(&b.file_name()))
-        })
         .build();
-    for entry in walk.filter_map(Result::ok).filter(|e| e.depth() > 0) {
+    // Each entry's kind is read once, before sorting: asked for again while
+    // comparing, it could change under the sort as files come and go.
+    let mut entries: Vec<Entry> = walk
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() > 0)
+        .map(|entry| Entry {
+            depth,
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_dir: entry.file_type().is_some_and(|kind| kind.is_dir()),
+            path: entry.into_path(),
+        })
+        .collect();
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+    for entry in entries {
         if out.len() >= LIMIT {
             return;
         }
-        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-        let path = entry.into_path();
-        out.push(Entry {
-            depth,
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            is_dir,
-            path: path.clone(),
-        });
-        if is_dir && expanded.contains(&path) {
+        let inside = (entry.is_dir && expanded.contains(&entry.path)).then(|| entry.path.clone());
+        out.push(entry);
+        if let Some(path) = inside {
             list(&path, depth + 1, expanded, out);
         }
     }

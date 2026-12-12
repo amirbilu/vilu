@@ -7,15 +7,17 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, PREFIX},
-    buffer::Kind,
+    app::{App, PREFIX, Side},
     prompt::Prompt,
     theme::{ACTIVE_TAB, BAR, DELETED, DIVIDER, INACTIVE_TAB},
     window::Place,
 };
 
 pub fn draw(frame: &mut Frame, app: &App) {
-    for window in app.windows.iter().filter(|window| window.is_visible()) {
+    for (at, window) in app.windows.iter().enumerate() {
+        let Some(buffer) = app.shown(at).filter(|_| window.is_visible()) else {
+            continue;
+        };
         let (area, outer) = (window.area, window.outer);
         if window.place == Place::Side {
             // The side column is shaded like the tab bar, with a thin line
@@ -28,21 +30,19 @@ pub fn draw(frame: &mut Frame, app: &App) {
             }
             // Under the list, after a blank row, the key that shows the other
             // view; a list that fills the column leaves it the bottom row.
-            let (key, name) = match app.buffers[window.buffer].kind {
-                Kind::Changes(_) => ("f", " files"),
-                _ => ("c", " changes"),
+            let (key, name) = match app.side {
+                Side::Changes => ("f", " files"),
+                Side::Files => ("c", " changes"),
             };
             let hint = Line::from(vec![
                 Span::styled(key, Style::new().fg(ACTIVE_TAB)),
                 Span::styled(name, Style::new().fg(DIVIDER)),
             ]);
-            let lines = app.buffers[window.buffer]
-                .line_count()
-                .saturating_sub(window.top);
+            let lines = buffer.line_count().saturating_sub(window.top);
             let y = (area.y as usize + lines + 1).min(area.bottom() as usize) as u16;
             frame.buffer_mut().set_line(area.x, y, &hint, area.width);
         }
-        app.buffers[window.buffer].render(frame.buffer_mut(), area, window.top);
+        buffer.render(frame.buffer_mut(), area, window.top);
     }
 
     // Messages borrow the bottom row of the screen, and a mark in its corner
