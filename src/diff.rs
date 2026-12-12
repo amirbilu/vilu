@@ -81,8 +81,41 @@ impl Diff {
 
     /// The first row with a change on it, where reading starts.
     pub fn first_change(&self) -> usize {
-        let changed = |row: &Row| matches!(row, Row::Lines { changed: true, .. });
-        self.rows.iter().position(changed).map_or(0, |row| row + 1)
+        self.hunk(0, true).unwrap_or(0)
+    }
+
+    /// The row where the next run of changes after `row` begins, or going
+    /// back, the last one before it.
+    pub fn hunk(&self, row: usize, forward: bool) -> Option<usize> {
+        let changed = |at: usize| {
+            let row = at.checked_sub(1).and_then(|at| self.rows.get(at));
+            matches!(row, Some(Row::Lines { changed: true, .. }))
+        };
+        let begins = |at: &usize| changed(*at) && !changed(*at - 1);
+        match forward {
+            true => (row + 1..self.line_count()).find(begins),
+            false => (1..row).rev().find(begins),
+        }
+    }
+
+    /// The row that has a line of the file as it is now, or the one after
+    /// where it would be.
+    pub fn row_of(&self, line: usize) -> usize {
+        let from = |row: &Row| matches!(row, Row::Lines { right: Some((number, _)), .. } if *number >= line);
+        self.rows
+            .iter()
+            .position(from)
+            .map_or(usize::MAX, |row| row + 1)
+    }
+
+    /// Both sides of a row, to search in: the cursor has no text to move
+    /// along here, but the rows do have text.
+    pub fn search_text(&self, row: usize) -> String {
+        let Some(pair) = row.checked_sub(1).and_then(|row| self.rows.get(row)) else {
+            return self.line_text(row);
+        };
+        let sides = [text(pair, false), text(pair, true)];
+        sides.into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
 
     /// The line of the file as it is now that a row is at: the right side's

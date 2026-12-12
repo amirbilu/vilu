@@ -26,8 +26,15 @@ pub enum Motion {
     Right,
     LineStart,
     LineEnd,
-    First,
-    Last,
+    /// To a row; past the last one is the last.
+    Row(usize),
+    /// Scroll the text this many rows, down or up. The cursor goes with it,
+    /// or else stays on its row for as long as that is in view.
+    Scroll(isize, bool),
+    /// To the top, middle or bottom row in view: 0, 1 or 2.
+    Screen(usize),
+    /// Scroll so the cursor's row is at the top, middle or bottom: 0, 1 or 2.
+    Place(usize),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -52,6 +59,7 @@ impl Window {
 
     pub fn apply(&mut self, motion: Motion, buffer: &Buffer) {
         let last_row = buffer.line_count().saturating_sub(1);
+        let below = (self.area.height as usize).saturating_sub(1);
         match motion {
             Motion::Up(n) => self.row = self.row.saturating_sub(n),
             Motion::Down(n) => self.row = (self.row + n).min(last_row),
@@ -59,8 +67,17 @@ impl Window {
             Motion::Right => self.col += 1,
             Motion::LineStart => self.col = 0,
             Motion::LineEnd => self.col = usize::MAX,
-            Motion::First => self.row = 0,
-            Motion::Last => self.row = last_row,
+            Motion::Row(row) => self.row = row.min(last_row),
+            Motion::Scroll(rows, with_cursor) => {
+                let top = self.top.saturating_add_signed(rows);
+                self.top = top.min(last_row.saturating_sub(below));
+                self.row = match with_cursor {
+                    true => self.row.saturating_add_signed(rows).min(last_row),
+                    false => self.row.clamp(self.top, self.top + below),
+                };
+            }
+            Motion::Screen(at) => self.row = (self.top + below * at / 2).min(last_row),
+            Motion::Place(at) => self.top = self.row.saturating_sub(below * at / 2),
         }
         self.sync(buffer);
     }
@@ -133,11 +150,11 @@ mod tests {
         assert_eq!((window.row, window.col), (1, 3));
         window.apply(Motion::Right, &buffer);
         assert_eq!(window.col, 3);
-        window.apply(Motion::Last, &buffer);
+        window.apply(Motion::Row(usize::MAX), &buffer);
         assert_eq!((window.row, window.col), (3, 3));
         window.apply(Motion::Down(5), &buffer);
         assert_eq!(window.row, 3);
-        window.apply(Motion::First, &buffer);
+        window.apply(Motion::Row(0), &buffer);
         window.apply(Motion::Up(1), &buffer);
         assert_eq!(window.row, 0);
     }
@@ -151,11 +168,11 @@ mod tests {
             ..Window::default()
         };
 
-        window.apply(Motion::Last, &buffer);
+        window.apply(Motion::Row(usize::MAX), &buffer);
         assert_eq!(window.top, 2);
         window.apply(Motion::Up(1), &buffer);
         assert_eq!(window.top, 2);
-        window.apply(Motion::First, &buffer);
+        window.apply(Motion::Row(0), &buffer);
         assert_eq!(window.top, 0);
     }
 

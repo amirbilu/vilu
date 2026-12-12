@@ -41,6 +41,14 @@ impl Buffer<'_> {
         }
     }
 
+    /// The text of a row to search in.
+    pub fn search_text(&self, row: usize) -> String {
+        match self {
+            Buffer::Diff(diff) => diff.search_text(row),
+            _ => self.line_text(row),
+        }
+    }
+
     /// Paint rows `top..` into `area`.
     pub fn render(&self, buf: &mut ratatui::buffer::Buffer, area: Rect, top: usize) {
         match self {

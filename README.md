@@ -16,7 +16,7 @@ went looking for there and didn't find. Completely vibe coded.
 
 Keep it simple, keep it short, depend on nothing.
 
-One binary, and only about 3,500 lines of Rust behind it, tests not counted.
+One binary, and only about 3,700 lines of Rust behind it, tests not counted.
 No server in the background, no tmux underneath, no plugins, no config file.
 Just `git` and the agent you were going to run anyway.
 
@@ -74,42 +74,49 @@ are remembered per directory, under `~/.local/state/vilu/` (or
 
 ## Keys
 
-In a session, every key goes to the agent, as in any terminal. Everywhere else
-(the side column, a diff, a file, the tab row) keys move you around, as in vim.
-Step out to the side column with `Ctrl-b l`, back in with `Ctrl-b h`.
+vim's own, as it has them for a terminal in a window. While you type to the
+agent, the tab row says `-- TERMINAL --` and every key goes to the agent, but
+`Ctrl-\`: the key after it is for vilu, as `Ctrl-w` is in vim. Press it twice
+to send a real `Ctrl-\` through.
 
-`Ctrl-b` is the prefix, as in tmux: the next key is for vilu, not the session.
-Press it twice to send a real `Ctrl-b` through.
+| While typing, after `Ctrl-\` |                                       |
+| ---------------------------- | ------------------------------------- |
+| `Ctrl-n` or `N`              | stop typing: Normal mode, to read     |
+| `h` `j` `k` `l` `w`          | to the window that way, the next one  |
+| `gt` `gT`                    | next, previous session                |
+| `:`                          | a command, as below                   |
 
-| After `Ctrl-b`  |                                         |
-| --------------- | --------------------------------------- |
-| `h` `j` `k` `l` | move to the window in that direction    |
-| `o`             | move to the next window                 |
-| `c`             | new session                             |
-| `C`             | new session in a directory you type     |
-| `d`             | end the current session                 |
-| `n` `p`         | next, previous session                  |
-| `1`–`9`         | go to that session                      |
-| `t`             | flip the side column: changes or files  |
-| `[` or `Esc`    | scroll back through the session         |
-| `q`             | quit vilu; the tabs come back next time |
+| In Normal mode               |                                              |
+| ---------------------------- | -------------------------------------------- |
+| `h` `j` `k` `l` `0` `$`      | move                                         |
+| `gg` `G` `5j` `42G` `50%`    | top, bottom; a number first: how many, which |
+| `Ctrl-d` `Ctrl-u`            | half a page down, up                         |
+| `Ctrl-f` `Ctrl-b`            | a page down, up                              |
+| `Ctrl-e` `Ctrl-y`            | scroll a line                                |
+| `zz` `zt` `zb` `H` `M` `L`   | put the cursor's row; go to the one in view  |
+| `/` `?` `n` `N`              | search down, up; again                       |
+| `]c` `[c` `]f` `[f`          | in a diff: next, last change; next file      |
+| `Ctrl-w` then `h j k l w`    | to another window                            |
+| `gt` `gT` `3gt`              | next, previous, third session                |
+| `i` or `a`                   | back to typing                               |
+| `Enter` or `o`               | open the file, diff or tab under the cursor  |
+| `q` or `ZZ`                  | close the file or diff, or stop reading      |
+| `V` then `>`                 | pick lines, send them to the agent           |
+| `e`                          | edit the file in `$EDITOR`, at that line     |
+| `f` `c`                      | in the side column: files, changes           |
+| `-` `s`                      | in the files: parent folder; session there   |
 
-| Outside a session, or scrolling back |                                             |
-| ------------------------------------ | ------------------------------------------- |
-| `h` `j` `k` `l` `0` `$`              | move                                        |
-| `gg` `G` `Ctrl-d` `Ctrl-u`           | top, bottom, half a page down and up        |
-| `Ctrl-w` then `h j k l w`            | move between windows                        |
-| `i` or `a`                           | back to typing in the session               |
-| `Enter` or `o`                       | open the file, diff or tab under the cursor |
-| `q`                                  | close the file or diff                      |
-| `f` `c`                              | in the side column: files, changes          |
-| `-`                                  | in the files: up to the parent folder       |
-| `s`                                  | in the files: new session in that folder    |
-| `e`                                  | edit the file in `$EDITOR`, at that line    |
-| `v` `V`                              | select characters, lines                    |
-| `>`                                  | send the selection to the agent             |
+| Commands             |                                                 |
+| -------------------- | ----------------------------------------------- |
+| `:tabnew`            | new session, in a folder you pick               |
+| `:tabnew src`        | new session in that folder                      |
+| `:tabn` `:tabp`      | next, previous session                          |
+| `:tabc`              | end the session                                 |
+| `:q`                 | close the file or diff                          |
+| `:qa`                | quit vilu; the sessions come back next time     |
+| `:42`                | go to a line                                    |
 
-`Ctrl-b C` opens a box that lists the folders matching what you type. `Ctrl-j`
+`:tabnew` opens a box that lists the folders matching what you type. `Ctrl-j`
 and `Ctrl-k` pick one, `Ctrl-l` or `Tab` steps in, `Ctrl-h` steps back out,
 `Enter` starts the session there and `Esc` gives up.
 

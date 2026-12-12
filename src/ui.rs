@@ -7,11 +7,14 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, PREFIX, Selection, Side},
+    app::{App, ESCAPE, Side},
     prompt::Prompt,
     theme::{ACTIVE_TAB, BAR, DELETED, DIVIDER, INACTIVE_TAB, SELECTION},
-    window::{MAIN, SIDE},
+    window::{MAIN, SIDE, TOP},
 };
+
+/// What vim shows while the keys go to a terminal.
+const TERMINAL: &str = "-- TERMINAL --";
 
 pub fn draw(frame: &mut Frame, app: &App) {
     for (at, window) in app.windows.iter().enumerate() {
@@ -43,15 +46,33 @@ pub fn draw(frame: &mut Frame, app: &App) {
             frame.buffer_mut().set_line(area.x, y, &hint, area.width);
         }
         buffer.render(frame.buffer_mut(), area, window.top);
+        // The rows selected, shaded across the window.
         if at == MAIN
-            && let Some(selection) = app.selection()
+            && let Some((first, last)) = app.selection()
         {
-            shade(frame.buffer_mut(), area, window.top, selection);
+            for row in first.max(window.top)..=last.min(window.top + area.height as usize - 1) {
+                let y = area.y + (row - window.top) as u16;
+                let rect = Rect::new(area.x, y, area.width, 1);
+                frame
+                    .buffer_mut()
+                    .set_style(rect, Style::new().bg(SELECTION));
+            }
+        }
+        // While keys go to the agent, as vim says it, at the far end of the
+        // tab row when the tabs leave it room.
+        if at == TOP && app.input_shell().is_some() && app.line.is_none() {
+            let tabs = Line::from(buffer.line_text(0)).width() as u16;
+            let width = TERMINAL.len() as u16 + 1;
+            if tabs + 2 + width <= area.width {
+                let style = Style::new().fg(INACTIVE_TAB).bold();
+                let x = area.right() - width;
+                frame.buffer_mut().set_string(x, area.y, TERMINAL, style);
+            }
         }
     }
 
     // Messages borrow the bottom row of the screen, and a mark in its corner
-    // says the prefix key is waiting for the key after it.
+    // says the escape key is waiting for the key after it.
     let area = frame.area();
     let bottom = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
     if !app.message.is_empty() {
@@ -65,7 +86,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         let row = Rect { width, ..bottom };
         frame.render_widget(Clear, row);
         let hint = Line::from(vec![
-            Span::styled(" VISUAL ", Style::new().fg(BAR).bg(ACTIVE_TAB).bold()),
+            Span::styled("-- VISUAL LINE --", Style::new().bold()),
             Span::styled("  > ", Style::new().fg(ACTIVE_TAB)),
             Span::styled("to the agent", Style::new().fg(DIVIDER)),
             Span::styled("  Esc ", Style::new().fg(ACTIVE_TAB)),
@@ -74,50 +95,31 @@ pub fn draw(frame: &mut Frame, app: &App) {
         frame.buffer_mut().set_line(row.x, row.y, &hint, width);
     }
 
-    if app.prefix_pending() {
+    // A search or a command is typed on that row too.
+    if let Some((kind, text)) = &app.line {
+        frame.render_widget(Clear, bottom);
+        frame.render_widget(Paragraph::new(format!("{kind}{text}")), bottom);
+    }
+
+    if app.escape_pending() {
         let mark = Style::new().fg(BAR).bg(ACTIVE_TAB).bold();
-        let hint = format!(" ^{PREFIX} ");
+        let hint = format!(" ^{ESCAPE} ");
         frame
             .buffer_mut()
             .set_stringn(bottom.x, bottom.y, hint, bottom.width as usize, mark);
     }
 
     // The prompt takes the cursor while it is open.
-    let position = match &app.prompt {
-        Some(prompt) => Some(draw_prompt(frame, app, prompt)),
-        None => cursor(app),
+    let position = match (&app.prompt, &app.line) {
+        (Some(prompt), _) => Some(draw_prompt(frame, app, prompt)),
+        (None, Some((_, text))) => {
+            let typed = 1 + Line::from(text.as_str()).width() as u16;
+            Some(Position::new(bottom.x + typed, bottom.y))
+        }
+        (None, None) => cursor(app),
     };
     if let Some(position) = position {
         frame.set_cursor_position(position);
-    }
-}
-
-/// Shade the part of a selection that is on screen: whole rows for lines,
-/// or from where it began to the cursor for characters.
-fn shade(buf: &mut ratatui::buffer::Buffer, area: Rect, top: usize, selection: Selection) {
-    let Selection { start, end, lines } = selection;
-    let width = area.width as usize;
-    for row in start.0.max(top)..=end.0 {
-        let y = row - top;
-        if y >= area.height as usize {
-            break;
-        }
-        let from = if lines || row != start.0 { 0 } else { start.1 };
-        let to = if lines || row != end.0 {
-            width
-        } else {
-            end.1 + 1
-        };
-        let (from, to) = (from.min(width), to.min(width));
-        if to > from {
-            let rect = Rect::new(
-                area.x + from as u16,
-                area.y + y as u16,
-                (to - from) as u16,
-                1,
-            );
-            buf.set_style(rect, Style::new().bg(SELECTION));
-        }
     }
 }
 
@@ -227,7 +229,7 @@ mod tests {
     fn keys(app: &mut App, keys: &str) {
         for c in keys.chars() {
             let (code, mods) = match c {
-                '^' => (KeyCode::Char(PREFIX), KeyModifiers::CONTROL),
+                '^' => (KeyCode::Char(ESCAPE), KeyModifiers::CONTROL),
                 '\n' => (KeyCode::Enter, KeyModifiers::NONE),
                 c => (KeyCode::Char(c), KeyModifiers::NONE),
             };
@@ -257,7 +259,8 @@ mod tests {
     #[test]
     fn draws_each_window_with_the_terminal_cursor() {
         let (shell, tree, tabs, mut terminal) = render(&app(OUTPUT));
-        assert_eq!(tabs, " 1 shell │ +");
+        // While typing, vim's word for it ends the tab row.
+        assert_eq!(tabs, format!(" 1 shell │ +{:>35}", "-- TERMINAL --"));
         assert_eq!(shell, ["$ echo hi", "hi", "$", ""]);
         // The tree starts beside the tabs, inset by a cell on the left.
         assert_eq!(
@@ -285,7 +288,7 @@ mod tests {
     #[test]
     fn normal_mode_cursor_follows_the_focused_window() {
         let mut app = app(OUTPUT);
-        keys(&mut app, "^[k");
+        keys(&mut app, "^Nk");
         let (shell, _, _, mut terminal) = render(&app);
         assert_eq!(shell, ["$ echo hi", "hi", "$", ""]);
         terminal.backend_mut().assert_cursor_position((0, 2));
@@ -304,12 +307,12 @@ mod tests {
     fn a_window_scrolls_its_buffer() {
         let mut app = app("a\r\nb\r\nc\r\nd\r\ne\r\nlast");
         assert_eq!(render(&app).0, ["c", "d", "e", "last"]);
-        keys(&mut app, "^[gg");
+        keys(&mut app, "^Ngg");
         assert_eq!(render(&app).0, ["a", "b", "c", "d"]);
     }
 
     #[test]
-    fn the_bottom_row_shows_messages_and_a_mark_while_the_prefix_waits() {
+    fn the_bottom_row_shows_messages_and_a_mark_while_the_escape_key_waits() {
         let mut app = app(OUTPUT);
         let bottom = |app: &App| -> String {
             let (_, _, _, terminal) = render(app);
@@ -319,7 +322,7 @@ mod tests {
         };
         assert_eq!(bottom(&app), "");
         keys(&mut app, "^");
-        assert_eq!(bottom(&app), " ^b");
+        assert_eq!(bottom(&app), " ^\\");
         keys(&mut app, "l");
         assert_eq!(bottom(&app), "");
 
@@ -328,9 +331,18 @@ mod tests {
     }
 
     #[test]
+    fn out_of_typing_the_tab_row_no_longer_says_terminal() {
+        let mut app = app(OUTPUT);
+        keys(&mut app, "^N");
+        assert_eq!(render(&app).2, " 1 shell │ +");
+        keys(&mut app, "i");
+        assert!(render(&app).2.ends_with("-- TERMINAL --"));
+    }
+
+    #[test]
     fn the_prompt_floats_over_the_main_window_with_the_matches_under_the_path() {
         let mut app = app(OUTPUT);
-        keys(&mut app, "^C");
+        keys(&mut app, "^:tabnew\n");
         app.prompt.as_mut().unwrap().matches = vec!["api".into(), "app".into()];
         let (shell, tree, tabs, mut terminal) = render(&app);
         assert_eq!(tabs, " 1 shell │ +");

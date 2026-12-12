@@ -179,7 +179,6 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 }
                 tree_stale = false;
                 app.refresh_file();
-                app.expire_prefix(std::time::Instant::now());
                 persist(&mut app, state_file.as_deref(), &mut saved);
             }
             Some((dir, git, diff)) = git_news.recv() => {
