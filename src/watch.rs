@@ -134,6 +134,18 @@ mod tests {
         changes
     }
 
+    /// Wait until nothing more is told of. macOS tells a watch of what
+    /// happened a moment before it began, as the making of these files.
+    fn settle(news: &mut UnboundedReceiver<Change>) {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if news.try_recv().is_err() {
+                return;
+            }
+            while news.try_recv().is_ok() {}
+        }
+    }
+
     #[test]
     fn ignored_directories_are_not_listed() {
         let root = fixture("watch-list");
@@ -171,6 +183,7 @@ mod tests {
 
         let (changes, mut news) = unbounded_channel();
         let _watch = Watch::new(&root, changes).unwrap();
+        settle(&mut news);
         let status = crate::git::probe(&root, None).unwrap();
         assert_eq!(status.files.len(), 1);
         crate::git::diff(&root, &status.files[0], status.against.as_deref());
@@ -212,9 +225,7 @@ mod tests {
         }
         let (changes, mut news) = unbounded_channel();
         let _watch = Watch::new(&root, changes).unwrap();
-        // What made the directories may still be told of, on macOS.
-        std::thread::sleep(Duration::from_millis(300));
-        while news.try_recv().is_ok() {}
+        settle(&mut news);
         fs::write(root.join("dir39/new.txt"), "x").unwrap();
         assert!(reported(&mut news).contains(&Change::Files));
         fs::remove_dir_all(&root).unwrap();
