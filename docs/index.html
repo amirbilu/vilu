@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vilu: a vim-inspired workspace for the age of agents</title>
+<meta name="description" content="Claude Code sessions in tabs, the files and live diffs of their changes beside them, and any line you pick ready to put in the prompt. In your terminal, with vim's modes and keys.">
+<meta property="og:title" content="vilu: a vim-inspired workspace for the age of agents">
+<meta property="og:description" content="Claude Code sessions in tabs, live side-by-side diffs, and any line you pick ready to put in the prompt. One Rust binary.">
+<meta property="og:image" content="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Martian+Mono:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: the page is a buffer open in vim, written like a :help file.
+   Tab row on top, a line-number gutter down the left, ===== rules and *tags*
+   on each section, the status line and command line pinned to the bottom.
+   Everything monospace and flat. */
+:root {
+  --bg: #12131c;
+  --panel: #1b1d2b;
+  --ink: #dfe4fb;
+  --muted: #8c93b8;
+  --rule: #2d3150;
+  --blue: #7aa2f7;
+  --yellow: #f5bd54;
+  --green: #9ece6a;
+  --pink: #f7768e;
+  --violet: #bb9af7;
+  --display: "Martian Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --body: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 70px; }
+body {
+  margin: 0; padding-bottom: 62px; background: var(--bg); color: var(--ink);
+  font: 400 15px/28px var(--body);
+}
+a { color: var(--blue); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+::selection { background: var(--yellow); color: var(--bg); }
+code, kbd, pre { font-family: var(--body); font-size: 1em; }
+code { color: var(--green); }
+kbd {
+  display: inline-block; padding: 2px 7px; border: 1px solid var(--rule);
+  border-radius: 0; background: var(--panel);
+  color: var(--yellow); white-space: nowrap; line-height: 20px;
+}
+.wrap { max-width: 1100px; margin: 0 auto; padding: 0 22px; }
+main.wrap { position: relative; padding-left: 78px; }
+.gutter {
+  position: absolute; left: 0; top: 0; width: 56px; margin: 0; padding: 0;
+  list-style: none; text-align: right; color: #4a5078; font-size: 13px;
+  font-variant-numeric: tabular-nums; user-select: none;
+}
+.gutter li { height: 28px; }
+.gutter li.cur { color: var(--yellow); font-weight: 700; }
+
+/* Tab row */
+.tabs {
+  position: sticky; top: 0; z-index: 5; background: var(--panel);
+  border-bottom: 1px solid var(--rule); font: 600 13px/1 var(--display);
+}
+.tabs .wrap { display: flex; align-items: stretch; gap: 2px; overflow-x: auto; }
+.tabs a {
+  display: flex; align-items: center; gap: 9px; padding: 16px 14px;
+  color: var(--muted); text-decoration: none; white-space: nowrap;
+}
+.tabs a:hover { color: var(--ink); }
+.tabs a.here { color: var(--ink); box-shadow: inset 0 -3px 0 var(--blue); }
+.tabs a.stopped { color: var(--yellow); }
+.tabs a.brand { color: var(--ink); font-weight: 800; padding-left: 0; font-size: 15px; }
+.tabs a.brand img { width: 24px; height: 24px; }
+.tabs .spacer { flex: 1; min-width: 8px; }
+.mode {
+  align-self: center; padding: 7px 11px; background: var(--blue); color: var(--bg);
+  font-weight: 800; white-space: nowrap; letter-spacing: 0.05em;
+}
+.mode.visual { background: var(--violet); }
+
+/* Hero */
+.hero { padding: 76px 0 0; }
+h1 {
+  margin: 0; font: 800 clamp(38px, 7.6vw, 96px)/1.04 var(--display);
+  letter-spacing: -0.055em; text-wrap: balance;
+}
+h1 mark { background: var(--yellow); color: var(--bg); padding: 0 0.12em; margin: 0 -0.06em; }
+h1 .caret {
+  display: inline-block; width: 0.5em; height: 0.82em; margin-left: 0.12em;
+  background: var(--blue); vertical-align: baseline; animation: blink 1.1s steps(1) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+.lede { max-width: 66ch; margin: 28px 0 0; font-size: 16px; color: var(--muted); }
+.lede b { color: var(--ink); font-weight: 600; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; margin-top: 34px; }
+.cmd {
+  display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%;
+  padding: 7px 7px 7px 18px; background: var(--panel); border: 2px solid var(--ink);
+}
+.cmd code { overflow-x: auto; white-space: nowrap; padding: 6px 0; font-size: 14px; color: var(--ink); }
+.cmd code::before { content: "$ "; color: var(--green); }
+button {
+  font: 800 13px/1 var(--display); padding: 12px 16px; border: 0;
+  background: var(--yellow); color: var(--bg); cursor: pointer; white-space: nowrap;
+}
+button:hover { background: var(--ink); }
+.needs { margin: 22px 0 0; font-size: 15px; color: var(--muted); }
+.screen { margin: 56px 0 0; border: 1px solid var(--rule); background: #1a1b26; }
+.winbar {
+  display: flex; gap: 18px; padding: 0 12px; background: var(--rule); color: var(--ink);
+  font-size: 13px; white-space: nowrap; overflow: hidden;
+}
+.winbar .spacer { flex: 1; }
+.winbar b { color: var(--yellow); }
+.screen img { display: block; width: 100%; height: auto; }
+
+/* The loop */
+.loop { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: 84px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.loop div { padding: 30px 22px 28px 0; }
+.loop div + div { padding-left: 22px; border-left: 1px solid var(--rule); }
+.loop strong { display: block; font: 800 clamp(30px, 4.6vw, 58px)/1 var(--display); letter-spacing: -0.05em; }
+.loop div:nth-child(1) strong { color: var(--blue); }
+.loop div:nth-child(2) strong { color: var(--green); }
+.loop div:nth-child(3) strong { color: var(--yellow); }
+.loop div:nth-child(4) strong { color: var(--pink); }
+.loop p { margin: 14px 0 12px; color: var(--muted); font-size: 14px; line-height: 1.6; }
+
+/* Sections */
+section { padding-top: 84px; }
+section::before {
+  content: "=========================================================================================================================================================";
+  display: block; overflow: hidden; white-space: nowrap; color: #4a5078;
+}
+h2 {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 24px;
+  margin: 0 0 22px; font: 800 clamp(20px, 2.8vw, 30px)/1.4 var(--display);
+  letter-spacing: -0.03em; text-transform: uppercase;
+}
+h2 i { font: 500 15px/28px var(--body); color: var(--pink); letter-spacing: 0; text-transform: none; }
+.sub { max-width: 66ch; margin: 0; color: var(--muted); }
+
+/* Point, then ask */
+.point { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 48px; align-items: start; }
+.point ol { margin: 24px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+.buffer { border: 1px solid var(--rule); background: var(--panel); font: 400 13px/26px var(--body); }
+.lines { margin: 0; padding: 8px 0; list-style: none; overflow-x: auto; cursor: default; user-select: none; touch-action: pan-y; }
+.lines li { display: flex; white-space: pre; padding-right: 14px; min-width: max-content; }
+.lines li::before {
+  content: attr(data-n); flex: none; width: 46px; padding-right: 14px;
+  text-align: right; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.lines li.sel { background: #3a3566; }
+.lines li.cur { box-shadow: inset 4px 0 0 var(--violet); }
+.lines li.cur::before { color: var(--ink); font-weight: 800; }
+.lines .add { color: var(--green); }
+.prompt {
+  display: flex; gap: 10px; padding: 10px 14px;
+  background: var(--bg); overflow-x: auto; white-space: nowrap;
+}
+.prompt .ref { color: var(--yellow); font-weight: 600; }
+.prompt .caret { width: 8px; background: var(--ink); animation: blink 1.1s steps(1) infinite; }
+.hint { margin: 14px 2px 0; font-size: 14px; color: var(--muted); }
+
+/* Why */
+.why { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 48px; margin-top: 34px; }
+.why div { padding: 26px 0 28px; border-top: 1px solid var(--rule); }
+.why .glyph { display: block; margin-bottom: 14px; font: 800 26px/1 var(--display); letter-spacing: -0.04em; }
+.why h3 { margin: 0 0 6px; font: 700 15px/28px var(--body); }
+.why p { margin: 0; color: var(--muted); font-size: 14px; line-height: 26px; }
+.strip { display: inline-flex; gap: 3px; font: 800 14px/1 var(--display); }
+.strip span { padding: 7px 10px; background: var(--panel); color: var(--muted); }
+.strip .stopped { background: var(--yellow); color: var(--bg); }
+
+/* Keys */
+.keys { overflow-x: auto; margin-top: 28px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+td { padding: 9px 16px 9px 0; border-top: 1px solid var(--rule); vertical-align: top; }
+td:first-child { white-space: nowrap; width: 1%; padding-right: 40px; }
+td:last-child { color: var(--muted); }
+
+/* Install */
+.intro { margin: 34px 0 0; padding: 0; text-align: center; color: var(--muted); }
+.intro p { margin: 0; }
+.intro .big { color: var(--ink); font-weight: 700; }
+.intro .type { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 0 28px; margin-top: 28px; text-align: left; }
+.intro .type span:nth-child(odd) { color: var(--ink); }
+.install .cmd { margin: 34px auto 0; width: fit-content; }
+.install .fine { max-width: 70ch; margin: 34px auto 0; text-align: center; color: var(--muted); font-size: 14px; }
+.tildes { margin: 0 auto; max-width: 1100px; padding: 28px 22px 0 60px; list-style: none; color: var(--blue); font-weight: 700; }
+.tildes li { height: 28px; }
+
+/* Status line */
+.status {
+  position: fixed; left: 0; right: 0; bottom: 28px; z-index: 6; height: 30px;
+  display: flex; align-items: stretch; background: var(--rule);
+  font: 500 13px/30px var(--body); white-space: nowrap; overflow: hidden;
+}
+.cmdline {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; height: 28px;
+  display: flex; justify-content: space-between; padding: 0 14px;
+  background: var(--bg); font: 400 13px/28px var(--body); color: var(--muted);
+  white-space: nowrap; overflow: hidden;
+}
+.status span, .status a { padding: 0 14px; }
+.status .where { background: var(--blue); color: var(--bg); font-weight: 800; }
+.status .tip { color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.status .spacer { flex: 1; padding: 0; }
+.status a { color: var(--ink); text-decoration: none; }
+.status a:hover { color: var(--ink); }
+.status .pos { background: var(--blue); color: var(--bg); font-weight: 700; min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 800px) {
+  .hero { padding-top: 48px; }
+  .point { grid-template-columns: minmax(0, 1fr); gap: 30px; }
+  .loop { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .loop div:nth-child(3) { padding-left: 0; border-left: 0; }
+  .loop div:nth-child(n+3) { border-top: 1px solid var(--rule); }
+  section { padding-top: 60px; }
+  .status a, .gutter { display: none; }
+  main.wrap { padding-left: 22px; }
+  .tildes { padding-left: 22px; }
+  .intro .type { grid-template-columns: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .caret { animation: none !important; }
+}
+</style>
+</head>
+<body>
+
+<nav class="tabs" aria-label="Sections">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png" alt="">vilu</a>
+    <a href="#point">1 point</a>
+    <a href="#why">2 why</a>
+    <a href="#keys">3 keys</a>
+    <a href="#install" class="stopped" id="install-tab" title="Waiting for you">4 install</a>
+    <span class="spacer"></span>
+    <span class="mode" id="mode" aria-live="polite">NORMAL</span>
+  </div>
+</nav>
+
+<main class="wrap" id="main">
+  <ol class="gutter" id="gutter" aria-hidden="true"></ol>
+
+  <header class="hero" id="top">
+    <h1>The agent is <mark>the editor</mark> now.<span class="caret" aria-hidden="true"></span></h1>
+    <p class="lede"><b>vilu is everything around it.</b> A vim-inspired workspace for the age of agents: Claude Code sessions in tabs, the files and live diffs of their changes beside them, and any line you pick ready to put in the prompt.</p>
+    <div class="get">
+      <div class="cmd">
+        <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
+        <button type="button" class="copy">Copy</button>
+      </div>
+      <a href="https://github.com/amirbilu/vilu">Source on GitHub</a>
+    </div>
+    <div class="screen">
+      <img src="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/demo.gif" width="1000" height="563" alt="Two Claude Code sessions in vilu: asking each for a change, reading a diff, picking lines in it and sending them back to the agent, and switching between them">
+      <div class="winbar"><span>demo.gif</span><span>two sessions, real Claude Code</span><span class="spacer"></span><span>47s</span></div>
+    </div>
+
+    <div class="loop">
+      <div><strong>Run</strong><p>Agents side by side, each in its own tab and folder.</p><kbd>:tabnew</kbd></div>
+      <div><strong>Read</strong><p>What they changed, as a live side-by-side diff.</p><kbd>]c</kbd> <kbd>[c</kbd></div>
+      <div><strong>Point</strong><p>At the lines you mean, without describing them.</p><kbd>V</kbd> <kbd>y</kbd> <kbd>p</kbd></div>
+      <div><strong>Ask</strong><p>Why, or for something better.</p><kbd>i</kbd></div>
+    </div>
+  </header>
+
+  <section id="point">
+    <h2><span>Point, then ask</span><i>*vilu-point*</i></h2>
+    <div class="point">
+      <div>
+        <p class="sub">Explaining which line you mean is the slow part of talking to an agent. Pick the lines and they land in the prompt as a reference Claude Code reads.</p>
+        <ol>
+          <li><kbd>V</kbd> starts picking lines</li>
+          <li><kbd>j</kbd> <kbd>k</kbd> grow the selection</li>
+          <li><kbd>y</kbd> yanks it, <kbd>p</kbd> puts it in the prompt</li>
+        </ol>
+      </div>
+      <div>
+        <div class="buffer" id="buffer" tabindex="0" role="group" aria-label="Example file. Use j and k to move, V to pick lines.">
+          <ol class="lines" id="lines"></ol>
+          <div class="winbar"><span>tally.py</span><b>[example]</b><span class="spacer"></span><span id="ruler">5,1</span><span>All</span></div>
+          <div class="prompt"><span>&gt;</span><span class="ref" id="ref"></span><span>why sort by hand here?</span><span class="caret" aria-hidden="true">&nbsp;</span></div>
+        </div>
+        <p class="hint">Drag over the lines, or click the file and press <kbd>j</kbd> <kbd>k</kbd> <kbd>V</kbd>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="why">
+    <h2><span>Why vilu</span><i>*vilu-why*</i></h2>
+    <div class="why">
+      <div>
+        <span class="glyph" style="color:var(--blue)">gt</span>
+        <h3>Sessions as tabs</h3>
+        <p>Real terminals running Claude Code, in any folder. Quit, come back, and every conversation is where you left it.</p>
+      </div>
+      <div>
+        <span class="glyph strip" aria-hidden="true"><span>1 tally</span><span class="stopped">2 quotes</span></span>
+        <h3>No agent waits unnoticed</h3>
+        <p>A tab turns yellow and the bell rings when its agent stops while you are looking elsewhere.</p>
+      </div>
+      <div>
+        <span class="glyph" style="color:var(--green)">+ <span style="color:var(--pink)">-</span></span>
+        <h3>Live, side-by-side diffs</h3>
+        <p>Every change since your branch left <code>main</code>, syntax highlighted, updating while the agent is still typing.</p>
+      </div>
+      <div>
+        <span class="glyph" style="color:var(--violet)">hjkl</span>
+        <h3>vim keys throughout</h3>
+        <p>Scrollback, files, changes, diffs: all buffers, all moved through with the motions your hands already know.</p>
+      </div>
+      <div>
+        <span class="glyph" style="color:var(--yellow)">.toml</span>
+        <h3>Your keys, your prompts</h3>
+        <p>One optional file rebinds any key and names the prompts you send often. <code>:commit</code> is the first.</p>
+      </div>
+      <div>
+        <span class="glyph" style="color:var(--pink)">3,700</span>
+        <h3>Small on purpose</h3>
+        <p>One binary, about 3,700 lines of Rust. No daemon, no tmux, no plugins, no config needed.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="keys">
+    <h2><span>Nine keys for day one</span><i>*vilu-keys*</i></h2>
+    <p class="sub">The rest are in the <a href="https://github.com/amirbilu/vilu#use">README</a>, and every one can be rebound.</p>
+    <div class="keys">
+      <table>
+        <tr><td><kbd>Ctrl-w N</kbd></td><td>stop typing, start reading</td></tr>
+        <tr><td><kbd>i</kbd> <kbd>a</kbd></td><td>back to typing</td></tr>
+        <tr><td><kbd>Ctrl-w h</kbd> <kbd>l</kbd></td><td>to the window on the left, right</td></tr>
+        <tr><td><kbd>Enter</kbd></td><td>open the file or change under the cursor</td></tr>
+        <tr><td><kbd>]c</kbd> <kbd>[c</kbd></td><td>next, previous change in a diff</td></tr>
+        <tr><td><kbd>V</kbd> <kbd>y</kbd> <kbd>p</kbd></td><td>pick lines, yank them, put them in the prompt</td></tr>
+        <tr><td><kbd>gt</kbd> <kbd>gT</kbd></td><td>next, previous session</td></tr>
+        <tr><td><kbd>:tabnew [dir]</kbd></td><td>new session, here or in <code>dir</code></td></tr>
+        <tr><td><kbd>:commit</kbd></td><td>ask the agent to commit and push</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section id="install" class="install">
+    <h2><span>Install</span><i>*vilu-install*</i></h2>
+    <div class="intro">
+      <p class="big">vilu - a vim-inspired workspace</p>
+      <p>for the age of agents</p>
+      <p>vilu is open source and freely distributable</p>
+      <div class="type">
+        <span>type  vilu&lt;Enter&gt;</span><span>to start, in any project</span>
+        <span>type  :tabnew&lt;Enter&gt;</span><span>for another session</span>
+        <span>type  :q&lt;Enter&gt;</span><span>to exit</span>
+      </div>
+    </div>
+    <div class="cmd">
+      <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
+      <button type="button" class="copy">Copy</button>
+    </div>
+    <p class="fine">Needs <a href="https://claude.com/claude-code">Claude Code</a> and <code>git</code>. Builds for Linux (x86-64, ARM) and macOS (Apple silicon, Intel), or <code>cargo install --git https://github.com/amirbilu/vilu</code>. MIT licensed. <a href="https://github.com/amirbilu/vilu">Read the source</a> or <a href="https://github.com/amirbilu/vilu/issues">report a bug</a>.</p>
+  </section>
+
+</main>
+<ul class="tildes" aria-hidden="true"><li>~</li><li>~</li><li>~</li><li>~</li></ul>
+
+<div class="status">
+  <span class="where" id="where">top</span>
+  <span class="tip">vilu.txt [Help][RO]</span>
+  <span class="spacer"></span>
+  <a href="https://github.com/amirbilu/vilu">github.com/amirbilu/vilu</a>
+  <span class="pos" id="pos">Top</span>
+</div>
+<div class="cmdline"><span>this page takes  j k gg G  and  gt gT</span><span id="showcmd"></span></div>
+
+<script>
+(function () {
+  var installTab = document.getElementById("install-tab");
+  document.querySelectorAll(".copy").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var text = button.parentNode.querySelector("code").textContent;
+      var done = function (word) {
+        button.textContent = word;
+        setTimeout(function () { button.textContent = "Copy"; }, 1600);
+      };
+      try {
+        navigator.clipboard.writeText(text).then(function () {
+          done("Copied");
+          installTab.classList.remove("stopped");
+          installTab.removeAttribute("title");
+        }, function () { done("Select it"); });
+      } catch (e) { done("Select it"); }
+    });
+  });
+
+  // The example buffer.
+  var source = [
+    ["import sys", 0],
+    ["", 0],
+    ["def top(counts, n=3):", 1],
+    ["    ranked = sorted(counts.items(), key=lambda kv: -kv[1])", 1],
+    ["    return ranked[:n]", 1],
+    ["", 0],
+    ["def main():", 0],
+    ["    counts = tally(sys.stdin)", 0],
+    ["    for word, count in top(counts):", 1],
+    ["        print(f\"{count:4} {word}\")", 0]
+  ];
+  var list = document.getElementById("lines");
+  var buffer = document.getElementById("buffer");
+  var ref = document.getElementById("ref");
+  var mode = document.getElementById("mode");
+  var rows = source.map(function (line, i) {
+    var li = document.createElement("li");
+    li.dataset.n = i + 1;
+    li.textContent = line[0] || " ";
+    if (line[1]) li.className = "add";
+    list.appendChild(li);
+    return li;
+  });
+  var anchor = 2, cur = 4, dragging = false;
+  function show() {
+    var from = anchor === null ? cur : Math.min(anchor, cur);
+    var to = anchor === null ? cur : Math.max(anchor, cur);
+    rows.forEach(function (li, i) {
+      li.classList.toggle("sel", anchor !== null && i >= from && i <= to);
+      li.classList.toggle("cur", i === cur);
+    });
+    document.getElementById("ruler").textContent = (cur + 1) + ",1";
+    ref.textContent = "@tally.py#L" + (from + 1) + (to > from ? "-" + (to + 1) : "");
+    var visual = anchor !== null && document.activeElement === buffer;
+    mode.textContent = visual ? "VISUAL LINE" : "NORMAL";
+    mode.classList.toggle("visual", visual);
+  }
+  function at(event) {
+    var li = event.target.closest ? event.target.closest("li") : null;
+    return li ? rows.indexOf(li) : -1;
+  }
+  list.addEventListener("pointerdown", function (event) {
+    var i = at(event);
+    if (i < 0) return;
+    anchor = cur = i; dragging = true; show();
+  });
+  list.addEventListener("pointerover", function (event) {
+    var i = at(event);
+    if (dragging && i >= 0) { cur = i; show(); }
+  });
+  window.addEventListener("pointerup", function () { dragging = false; });
+  buffer.addEventListener("keydown", function (event) {
+    var key = event.key;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (key === "j" || key === "ArrowDown") cur = Math.min(rows.length - 1, cur + 1);
+    else if (key === "k" || key === "ArrowUp") cur = Math.max(0, cur - 1);
+    else if (key === "V") anchor = anchor === null ? cur : null;
+    else if (key === "Escape") anchor = null;
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    show();
+  });
+  buffer.addEventListener("focus", show);
+  buffer.addEventListener("blur", show);
+  show();
+
+  // The status line, and vim's keys for the page.
+  var ids = ["top", "point", "why", "keys", "install"];
+  var parts = ids.map(function (id) { return document.getElementById(id); });
+  var tabs = document.querySelectorAll(".tabs a[href^='#']");
+  var where = document.getElementById("where");
+  var pos = document.getElementById("pos");
+  function current() {
+    var at = 0;
+    parts.forEach(function (part, i) {
+      if (part.getBoundingClientRect().top < window.innerHeight * 0.4) at = i;
+    });
+    return at;
+  }
+  var main = document.getElementById("main");
+  var gutter = document.getElementById("gutter");
+  var showcmd = document.getElementById("showcmd");
+  var lit = null;
+  function number() {
+    var want = Math.floor(main.offsetHeight / 28);
+    while (gutter.children.length < want) {
+      var li = document.createElement("li");
+      li.textContent = gutter.children.length + 1;
+      gutter.appendChild(li);
+    }
+    while (gutter.children.length > want) gutter.removeChild(gutter.lastChild);
+  }
+  function place() {
+    var line = Math.floor((window.innerHeight * 0.4 - main.getBoundingClientRect().top) / 28);
+    var now = gutter.children[Math.max(0, Math.min(gutter.children.length - 1, line))] || null;
+    if (now !== lit) {
+      if (lit) lit.classList.remove("cur");
+      if (now) now.classList.add("cur");
+      lit = now;
+    }
+    var room = document.documentElement.scrollHeight - window.innerHeight;
+    var y = window.scrollY;
+    pos.textContent = room <= 0 ? "All" : y <= 2 ? "Top" : y >= room - 2 ? "Bot" : Math.round(100 * y / room) + "%";
+    var id = ids[current()];
+    where.textContent = id;
+    tabs.forEach(function (tab) { tab.classList.toggle("here", tab.getAttribute("href") === "#" + id); });
+  }
+  window.addEventListener("scroll", place, { passive: true });
+  window.addEventListener("resize", place);
+  if (window.ResizeObserver) new ResizeObserver(function () { number(); place(); }).observe(main);
+  number();
+  place();
+
+  var pending = false;
+  document.addEventListener("keydown", function (event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    var tag = event.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON") return;
+    var key = event.key, go = function (i) { parts[Math.max(0, Math.min(parts.length - 1, i))].scrollIntoView(); };
+    if (pending) {
+      pending = false; showcmd.textContent = "";
+      if (key === "g") window.scrollTo(0, 0);
+      else if (key === "t") go(current() + 1);
+      else if (key === "T") go(current() - 1);
+      else return;
+    } else if (key === "g") { pending = true; showcmd.textContent = "g"; event.preventDefault(); return; }
+    else if (key === "j") window.scrollBy(0, 90);
+    else if (key === "k") window.scrollBy(0, -90);
+    else if (key === "G") window.scrollTo(0, document.documentElement.scrollHeight);
+    else return;
+    event.preventDefault();
+  });
+})();
+</script>
+</body>
+</html>
