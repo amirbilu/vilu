@@ -55,6 +55,9 @@ struct Session {
     /// session was last looked at: done, or waiting for an answer.
     busy: bool,
     waiting: bool,
+    /// Whether the agent has said what it is doing at all. Before it has,
+    /// it is not known to be at its prompt.
+    heard: bool,
 }
 
 impl Session {
@@ -64,6 +67,7 @@ impl Session {
             saved,
             busy: false,
             waiting: false,
+            heard: false,
         }
     }
 
@@ -71,7 +75,7 @@ impl Session {
     /// with the session out of sight, which is when to say so.
     fn hears(&mut self, busy: bool, shown: bool) -> bool {
         let stopped = self.busy && !busy && !shown;
-        self.busy = busy;
+        (self.busy, self.heard) = (busy, true);
         self.waiting |= stopped;
         stopped
     }
@@ -517,6 +521,9 @@ impl App {
                 KeyCode::Char('w') => self.pending = Some(Pending::CtrlW),
                 KeyCode::Char('d') => self.motion(Motion::Scroll(half)),
                 KeyCode::Char('u') => self.motion(Motion::Scroll(-half)),
+                // Back from the file or diff that was gone to, as from a
+                // jump in vim. With none open there is nowhere to go back from.
+                KeyCode::Char('o') if self.view.is_some() => self.show_session(self.current),
                 _ => {}
             };
         }
@@ -732,6 +739,22 @@ impl App {
         }
     }
 
+    /// Ask the current session's agent for this, as if it were typed there
+    /// and entered, and go to the session to see it done.
+    fn ask(&mut self, text: &str) {
+        // Typed at anything but its prompt, the Enter could answer a
+        // question the agent is asking, such as whether it may run a command.
+        let idle = |session: &Session| session.heard && !session.busy;
+        if !self.session(self.current).is_some_and(idle) {
+            return self.message = "The agent is not at its prompt".into();
+        }
+        self.show_session(self.current);
+        self.windows[MAIN].insert = true;
+        if let Some(shell) = self.shell() {
+            shell.write(format!("{text}\r").into_bytes());
+        }
+    }
+
     /// Where `:tabnew` starts a session: in the folder under the cursor in the
     /// files, or else where the current session is.
     fn here(&self) -> PathBuf {
@@ -894,6 +917,7 @@ impl App {
         match text {
             "q" | "q!" | "wq" | "x" => self.close_view(),
             "files" => self.show_in_side(Side::Files),
+            "commit" => self.ask("Commit and push."),
             "changes" => self.compare_with(None),
             _ if text.starts_with("changes ") => {
                 let name = text["changes ".len()..].trim();
@@ -1471,8 +1495,18 @@ pub mod tests {
         assert!(app.view.is_none());
         assert_eq!(app.mode(), Mode::Terminal);
 
-        // Esc gives a command up.
+        // `Ctrl-o` goes back from a view too, and with none does nothing.
+        escape(&mut app, "l");
+        feed(&mut app, "\n");
+        assert!(app.view.is_some());
+        app.on_key(ctrl('o'));
+        assert!(app.view.is_none());
+        assert_eq!(app.mode(), Mode::Terminal);
         escape(&mut app, "N");
+        app.on_key(ctrl('o'));
+        assert!(!app.should_quit);
+
+        // Esc gives a command up.
         feed(&mut app, ":qa");
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.line.is_none() && !app.should_quit);
@@ -1499,6 +1533,23 @@ pub mod tests {
         escape(&mut app, "N");
         feed(&mut app, "gt");
         assert_eq!(waiting(&app), [false, false]);
+    }
+
+    #[test]
+    fn commit_asks_the_agent_and_goes_to_the_session() {
+        let (mut app, root) = reading_a_long_file("app-commit");
+        assert!(app.view.is_some());
+        // Not while the agent is at work, or has yet to say what it is doing.
+        feed(&mut app, ":commit\n");
+        assert_eq!(app.message, "The agent is not at its prompt");
+        app.sessions[0].hears(true, true);
+        feed(&mut app, ":commit\n");
+        assert!(app.view.is_some());
+        app.sessions[0].hears(false, true);
+        feed(&mut app, ":commit\n");
+        assert!(app.view.is_none());
+        assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

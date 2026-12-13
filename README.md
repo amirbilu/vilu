@@ -80,6 +80,8 @@ The mode sits at the end of the tab row: **AGENT** while you type to Claude,
 | `:tabnew [dir]`         | new session, here or in `dir`                     |
 | `:files` `:changes`     | switch the side window                            |
 | `:changes HEAD~1`       | compare with that commit; `:changes` to go back   |
+| `:commit`               | ask the agent to commit and push                  |
+| `Ctrl-o`                | back from a diff or file to the session           |
 | `:42` `:q`              | go to a line; close the view, or quit             |
 
 `Esc` belongs to the agent: it's how you stop Claude mid-task.
