@@ -541,6 +541,7 @@ impl App {
         let half = (self.windows[self.focus].area.height as isize / 2).max(1);
         let in_diff = self.focus == MAIN && matches!(self.view, Some(View::Diff(..)));
         match action {
+            Down | Up if self.wheel(action == Down, times) => {}
             Down => self.motion(Motion::Down(times)),
             Up => self.motion(Motion::Up(times)),
             // A diff's rows have no text for the cursor to move along; these
@@ -767,6 +768,31 @@ impl App {
     /// Half a page down or up. A program that has the whole screen keeps
     /// what is off it to itself, and is asked for that as with Page Down
     /// and Page Up.
+    /// Past the first or last row of an agent that fills its screen there is
+    /// nothing of ours to move to: what came before is the agent's to show,
+    /// and it shows it when the wheel of a mouse is turned. Whether it was.
+    fn wheel(&mut self, down: bool, times: usize) -> bool {
+        let row = self.windows[MAIN].row;
+        let showing = self.focus == MAIN && self.view.is_none();
+        let Some(shell) = self.shell().filter(|_| showing) else {
+            return false;
+        };
+        let mode = shell.mode();
+        let listens = mode.contains(TermMode::ALT_SCREEN | TermMode::SGR_MOUSE)
+            && mode.intersects(TermMode::MOUSE_MODE);
+        let edge = if down { shell.line_count() - 1 } else { 0 };
+        if !listens || row != edge {
+            return false;
+        }
+        let turn = if down {
+            "\x1b[<65;1;1M"
+        } else {
+            "\x1b[<64;1;1M"
+        };
+        shell.write(turn.repeat(times).into_bytes());
+        true
+    }
+
     fn scroll(&mut self, down: bool, half: isize) {
         let whole = |shell: &&Shell| shell.mode().contains(TermMode::ALT_SCREEN);
         let showing = self.focus == MAIN && self.view.is_none();
@@ -1991,5 +2017,25 @@ pub mod tests {
         feed(&mut app, ":q\n");
         assert!(app.view.is_none());
         assert_eq!(app.diff_shown(), None);
+    }
+    #[test]
+    fn past_the_edge_of_an_agent_that_fills_its_screen_the_wheel_turns() {
+        // As Claude Code starts: the other screen, and a mouse it listens to.
+        let mut app =
+            app("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006hone\r\ntwo\r\nthree");
+        app.enter_normal();
+        let last = app.shell().unwrap().line_count() - 1;
+        app.windows[MAIN].row = 1;
+        assert!(!app.wheel(false, 1) && !app.wheel(true, 1));
+        app.windows[MAIN].row = 0;
+        assert!(app.wheel(false, 1) && !app.wheel(true, 1));
+        app.windows[MAIN].row = last;
+        assert!(app.wheel(true, 1) && !app.wheel(false, 1));
+
+        // A shell that keeps its own lines has them to move over.
+        let mut plain = super::tests::app("one\r\ntwo");
+        plain.enter_normal();
+        plain.windows[MAIN].row = 0;
+        assert!(!plain.wheel(false, 1));
     }
 }
