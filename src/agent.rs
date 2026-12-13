@@ -5,9 +5,25 @@
 //! how it does each of these.
 
 use std::{
+    collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
+
+/// What an agent says it is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Busy,
+    /// Asking something, such as whether it may run a command.
+    Waiting,
+    /// At its prompt.
+    Idle,
+}
+
+/// By the agent's process: the conversation it is in now, the directory
+/// that belongs to, and what it is doing.
+pub type Notes = HashMap<u32, (String, PathBuf, Work)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {
@@ -108,16 +124,31 @@ impl Agent {
         args
     }
 
-    /// The conversation the agent's process `pid` is in now, the directory
-    /// it belongs to, as it may have moved on to another, and whether the
-    /// agent is at work in it.
-    pub fn current(self, pid: u32) -> Option<(String, PathBuf, bool)> {
+    /// What the agents running as `program` say of themselves: `/clear` and
+    /// `/resume` change the conversation under us. `pids` are our own. This
+    /// runs a program, so it is not for where keys are waited on.
+    pub fn notes(self, program: &str, pids: &[u32]) -> Notes {
         match self {
-            // `/clear` and `/resume` change it under us; Claude Code notes the
-            // current one in a file named after its process.
             Agent::Claude => {
-                let file = claude_dir()?.join("sessions").join(format!("{pid}.json"));
-                session_note(&fs::read(file).ok()?)
+                // The way Claude Code gives for asking it from outside.
+                let asked = Command::new(program)
+                    .args(["agents", "--json"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|told| told.status.success())
+                    .and_then(|told| serde_json::from_slice(&told.stdout).ok());
+                let list: Vec<serde_json::Value> = asked.unwrap_or_else(|| {
+                    // One too old to be asked still notes the same in a
+                    // file named after each process.
+                    let note = |pid: &u32| {
+                        let file = claude_dir()?.join("sessions").join(format!("{pid}.json"));
+                        serde_json::from_slice(&fs::read(file).ok()?).ok()
+                    };
+                    pids.iter().filter_map(note).collect()
+                });
+                list.iter().filter_map(session_note).collect()
             }
         }
     }
@@ -155,12 +186,17 @@ fn claude_dir() -> Option<PathBuf> {
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".claude")))
 }
 
-fn session_note(note: &[u8]) -> Option<(String, PathBuf, bool)> {
-    let note: serde_json::Value = serde_json::from_slice(note).ok()?;
+fn session_note(note: &serde_json::Value) -> Option<(u32, (String, PathBuf, Work))> {
+    let pid = note.get("pid")?.as_u64()?;
     let id = note.get("sessionId")?.as_str()?;
     let dir = note.get("cwd")?.as_str()?;
-    let busy = note.get("status").and_then(|status| status.as_str()) == Some("busy");
-    Some((id.to_string(), PathBuf::from(dir), busy))
+    let work = match note.get("status").and_then(|status| status.as_str()) {
+        Some("busy") => Work::Busy,
+        Some("idle") => Work::Idle,
+        // "waiting", and anything not known: not at work, nor at its prompt.
+        _ => Work::Waiting,
+    };
+    Some((pid as u32, (id.to_string(), PathBuf::from(dir), work)))
 }
 
 /// Whether Claude Code has a conversation saved under this session id.
@@ -223,12 +259,18 @@ mod tests {
 
     #[test]
     fn the_running_conversation_is_read_from_claude_codes_note() {
-        let note = br#"{"pid": 7, "sessionId": "abc", "cwd": "/work", "status": "idle"}"#;
-        assert_eq!(
-            session_note(note),
-            Some(("abc".into(), "/work".into(), false))
-        );
-        assert_eq!(session_note(b"{}"), None);
+        let note = |status: &str| {
+            let note = serde_json::json!(
+                {"pid": 7, "sessionId": "abc", "cwd": "/work", "status": status}
+            );
+            session_note(&note)
+        };
+        let told = |work| Some((7, ("abc".to_string(), PathBuf::from("/work"), work)));
+        assert_eq!(note("idle"), told(Work::Idle));
+        assert_eq!(note("busy"), told(Work::Busy));
+        // Asking whether it may run a command, it is not at its prompt.
+        assert_eq!(note("waiting"), told(Work::Waiting));
+        assert_eq!(session_note(&serde_json::json!({})), None);
     }
 
     #[test]

@@ -98,6 +98,9 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     // when something may have changed, and every so often regardless.
     let (git_results, mut git_news) = tokio::sync::mpsc::unbounded_channel();
     let (mut git_busy, mut git_age) = (false, 4);
+    // The agents are asked what they are doing off to the side as well.
+    let (agent_results, mut agent_news) = tokio::sync::mpsc::unbounded_channel();
+    let mut agents_asked = false;
 
     while !app.should_quit {
         app.set_area(terminal.size()?.into());
@@ -133,6 +136,13 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 soon = false;
                 if std::mem::take(&mut rewatch) {
                     watch = watched.as_deref().and_then(|root| Watch::new(root, fs_changes.clone()));
+                }
+                if !agents_asked && let Some((agent, program, pids)) = app.agents() {
+                    agents_asked = true;
+                    let results = agent_results.clone();
+                    std::thread::spawn(move || {
+                        let _ = results.send(agent.notes(&program, &pids));
+                    });
                 }
                 let cwd = app.shell().and_then(Shell::cwd);
                 git_age += 1;
@@ -183,6 +193,9 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 if std::mem::take(&mut app.bell) {
                     execute!(io::stdout(), Print('\x07'))?;
                 }
+            }
+            Some(notes) = agent_news.recv() => {
+                (agents_asked, app.notes) = (false, notes);
             }
             Some((dir, git, diff)) = git_news.recv() => {
                 git_busy = false;

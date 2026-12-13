@@ -13,7 +13,7 @@ use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 
 use crate::{
-    agent::{self, Agent},
+    agent::{self, Agent, Notes, Work},
     buffer::Buffer,
     changes::Changes,
     config::{Action, Bind, Config},
@@ -39,13 +39,12 @@ pub enum Mode {
 struct Session {
     shell: Shell,
     saved: Saved,
-    /// Whether its agent is at work, and whether it has stopped since the
-    /// session was last looked at: done, or waiting for an answer.
-    busy: bool,
+    /// What its agent last said it is doing. Before it has said, it is not
+    /// known to be at its prompt.
+    work: Option<Work>,
+    /// Whether it has stopped work since the session was last looked at:
+    /// done, or waiting for an answer.
     waiting: bool,
-    /// Whether the agent has said what it is doing at all. Before it has,
-    /// it is not known to be at its prompt.
-    heard: bool,
 }
 
 impl Session {
@@ -53,17 +52,16 @@ impl Session {
         Session {
             shell,
             saved,
-            busy: false,
+            work: None,
             waiting: false,
-            heard: false,
         }
     }
 
-    /// Note whether the agent is at work. Says whether it has just stopped
+    /// Note what the agent is doing. Says whether it has just stopped work
     /// with the session out of sight, which is when to say so.
-    fn hears(&mut self, busy: bool, shown: bool) -> bool {
-        let stopped = self.busy && !busy && !shown;
-        (self.busy, self.heard) = (busy, true);
+    fn hears(&mut self, work: Work, shown: bool) -> bool {
+        let stopped = self.work == Some(Work::Busy) && work != Work::Busy && !shown;
+        self.work = Some(work);
         self.waiting |= stopped;
         stopped
     }
@@ -101,6 +99,8 @@ pub struct App {
     left: Option<(PathBuf, String, usize, usize)>,
     /// Set when a session out of sight stops, for the terminal's bell.
     pub bell: bool,
+    /// What the agents last said of themselves, by process.
+    pub notes: Notes,
     pub tree: Tree,
     /// The changes in the repository the current session is in.
     pub changes: Changes,
@@ -213,6 +213,14 @@ impl App {
         Ok((app, receiver))
     }
 
+    /// The agent the sessions run, the program it is, and their processes:
+    /// what it takes to ask what they are doing.
+    pub fn agents(&self) -> Option<(Agent, String, Vec<u32>)> {
+        let agent = Agent::of(&self.command)?;
+        let pids = self.sessions.iter().filter_map(|session| session.shell.pid);
+        Some((agent, self.command.first()?.clone(), pids.collect()))
+    }
+
     /// The open tabs, to reopen next time. Nothing is saved when the session
     /// command could not be started and a shell stands in for it.
     pub fn state(&mut self) -> Option<State> {
@@ -223,7 +231,6 @@ impl App {
             command: self.command.clone(),
             ..State::default()
         };
-        let agent = Agent::of(&self.command);
         let shown = self.view.is_none().then_some(self.current);
         for session in &mut self.sessions {
             let shown = shown == Some(session.shell.id);
@@ -236,13 +243,10 @@ impl App {
                 // it started. What it last said is kept, as it may no longer
                 // say once it has exited.
                 Some(_) => {
-                    let current = shell
-                        .pid
-                        .zip(agent)
-                        .and_then(|(pid, agent)| agent.current(pid));
-                    if let Some((id, dir, busy)) = current {
+                    let current = shell.pid.and_then(|pid| self.notes.get(&pid));
+                    if let Some((id, dir, work)) = current.cloned() {
                         (saved.id, saved.dir) = (Some(id), dir);
-                        self.bell |= session.hears(busy, shown);
+                        self.bell |= session.hears(work, shown);
                     }
                 }
                 // Anything else is reopened where it has got to.
@@ -276,6 +280,7 @@ impl App {
             against_changed: false,
             left: None,
             bell: false,
+            notes: Notes::new(),
             tree,
             changes: Changes::default(),
             tabs: Sessions::default(),
@@ -817,7 +822,7 @@ impl App {
     fn ask(&mut self, text: &str) {
         // Typed at anything but its prompt, the Enter could answer a
         // question the agent is asking, such as whether it may run a command.
-        let idle = |session: &Session| session.heard && !session.busy;
+        let idle = |session: &Session| session.work == Some(Work::Idle);
         if !self.session(self.current).is_some_and(idle) {
             return self.message = "The agent is not at its prompt".into();
         }
@@ -1634,11 +1639,14 @@ pub mod tests {
         let waiting =
             |app: &App| -> Vec<bool> { app.tabs.rows.iter().map(|r| r.waiting).collect() };
         // At work and then not, in sight and out of it.
-        assert!(!app.sessions[1].hears(true, true));
-        assert!(!app.sessions[1].hears(false, true));
-        assert!(!app.sessions[0].hears(true, false));
-        assert!(app.sessions[0].hears(false, false));
-        assert!(!app.sessions[0].hears(false, false));
+        assert!(!app.sessions[1].hears(Work::Busy, true));
+        assert!(!app.sessions[1].hears(Work::Idle, true));
+        assert!(!app.sessions[0].hears(Work::Busy, false));
+        assert!(app.sessions[0].hears(Work::Idle, false));
+        assert!(!app.sessions[0].hears(Work::Idle, false));
+        // Asking for an answer is a stop to be told of too.
+        assert!(!app.sessions[0].hears(Work::Busy, false));
+        assert!(app.sessions[0].hears(Work::Waiting, false));
         app.sync();
         assert_eq!(waiting(&app), [true, false]);
         escape(&mut app, "N");
@@ -1653,10 +1661,14 @@ pub mod tests {
         // Not while the agent is at work, or has yet to say what it is doing.
         feed(&mut app, ":commit\n");
         assert_eq!(app.message, "The agent is not at its prompt");
-        app.sessions[0].hears(true, true);
+        app.sessions[0].hears(Work::Busy, true);
         feed(&mut app, ":commit\n");
         assert!(app.view.is_some());
-        app.sessions[0].hears(false, true);
+        // Nor while it asks something: the Enter would be its answer.
+        app.sessions[0].hears(Work::Waiting, true);
+        feed(&mut app, ":commit\n");
+        assert!(app.view.is_some());
+        app.sessions[0].hears(Work::Idle, true);
         feed(&mut app, ":commit\n");
         assert!(app.view.is_none());
         assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
@@ -1716,7 +1728,7 @@ pub mod tests {
     #[test]
     fn the_config_names_text_for_the_agent_and_a_bad_one_is_said() {
         let mut app = app("");
-        app.sessions[0].hears(false, true);
+        app.sessions[0].hears(Work::Idle, true);
         let prompts = [("review", "Review it."), ("q", "Never sent.")];
         let prompts = prompts.map(|(name, text)| (name.to_string(), text.to_string()));
         app.config.prompts.extend(prompts);
