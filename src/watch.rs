@@ -198,17 +198,16 @@ mod tests {
         let root = fixture("watch-whole");
         fs::write(root.join(".gitignore"), "target/\n").unwrap();
         fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::create_dir(root.join(".git/objects")).unwrap();
         let (changes, mut news) = unbounded_channel();
         let _watch = Watch::start(&root, changes, true).unwrap();
+        settle(&mut news);
 
+        // Of `.git`, only what is at its top tells of a commit.
         fs::write(root.join("target/debug/built"), "x").unwrap();
-        fs::create_dir(root.join(".git/objects")).unwrap();
         fs::write(root.join(".git/objects/one"), "x").unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        // The directory git made is in `.git`; what is put in it is not.
-        while let Ok(change) = news.try_recv() {
-            assert_eq!(change, Change::Directories);
-        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(news.try_recv().ok(), None);
         fs::write(root.join("b/d/new.txt"), "x").unwrap();
         assert!(reported(&mut news).contains(&Change::Files));
         fs::write(root.join(".git/HEAD"), "x").unwrap();
