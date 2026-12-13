@@ -30,8 +30,8 @@ the prompt. All in your terminal, with vim's modes and keys.
   `@tally.py#L3-5` into the agent's prompt.
 - **vim keys throughout.** Scrollback, files, changes, diffs: all buffers, all
   moved through with the motions your hands already know.
-- **Small on purpose.** One binary, about 3,300 lines of Rust. No daemon, no
-  tmux, no plugins, no config file.
+- **Small on purpose.** One binary, about 3,700 lines of Rust. No daemon, no
+  tmux, no plugins, no config needed.
 
 ## Install
 
@@ -68,7 +68,6 @@ The mode sits at the end of the tab row: **AGENT** while you type to Claude,
 | ----------------------- | ------------------------------------------------- |
 | `Ctrl-w N`              | stop typing, start reading                        |
 | `Ctrl-w h` `l`          | to the window on the left, right                  |
-| `Ctrl-w .`              | a real `Ctrl-w`, for the agent                    |
 | `i` `a`                 | back to typing                                    |
 | `h j k l` `w b e` `0 $` | move; in a diff, `h l 0 $` slide long lines       |
 | `gg` `G` `42G` `5j`     | jump; counts work                                 |
@@ -86,6 +85,34 @@ The mode sits at the end of the tab row: **AGENT** while you type to Claude,
 | `:42` `:q`              | go to a line; close the view, or quit             |
 
 `Esc` belongs to the agent: it's how you stop Claude mid-task.
+
+## Config
+
+Optional, in `~/.config/vilu/config.toml`. Every key vilu has is listed in
+[`src/keys.toml`](src/keys.toml); your file changes them one by one, in the
+same format, and is read again whenever you save it.
+
+```toml
+# The key in Ctrl-w's place while you type to the agent, as vim's 'termwinkey'.
+termwinkey = "<C-a>"
+
+[normal]                      # Normal mode
+"o" = "open"                  # another key for an action
+"rr" = ":review"              # keys in a row, running a command
+"<C-o>" = ""                  # take a key away
+
+[agent]                       # while typing to the agent
+"<C-n>" = "leave_typing"
+
+[prompts]                     # text for the agent, by the command that sends it
+review = "Review the uncommitted changes and list anything risky."
+```
+
+Keys are written as in vim: `<C-x>`, `<CR>`, `<Esc>`, `<Space>`, `<Tab>`.
+With the file above, `:review` sends its text to the agent, as `:commit`
+does, and `rr` in Normal mode does the same. Keys under `[agent]` are taken
+from what you type to the agent, so give those a Ctrl key. A mistake in the
+file is shown on the bottom row and the keys stay as they were.
 
 ## Built with
 

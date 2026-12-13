@@ -60,7 +60,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             && let Some((mode, color)) = mode(app)
         {
             let tabs = Line::from(buffer.line_text(0)).width() as u16;
-            let mark = app.pending_mark().unwrap_or_default();
+            let mark = app.pending_mark();
             let width = (mode.len() + mark.len() + 1) as u16;
             if tabs + 2 + width <= area.width {
                 let x = area.right() - width;
@@ -144,7 +144,7 @@ fn cursor(app: &App) -> Option<Position> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{ESCAPE, tests::app};
+    use crate::app::tests::app;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -153,7 +153,7 @@ mod tests {
     fn keys(app: &mut App, keys: &str) {
         for c in keys.chars() {
             let (code, mods) = match c {
-                '^' => (KeyCode::Char(ESCAPE), KeyModifiers::CONTROL),
+                '^' => (KeyCode::Char('w'), KeyModifiers::CONTROL),
                 '\n' => (KeyCode::Enter, KeyModifiers::NONE),
                 c => (KeyCode::Char(c), KeyModifiers::NONE),
             };

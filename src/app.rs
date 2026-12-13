@@ -16,6 +16,7 @@ use crate::{
     agent::{self, Agent},
     buffer::Buffer,
     changes::Changes,
+    config::{Action, Bind, Config},
     diff::Diff,
     file::File,
     git::{self, Change},
@@ -27,24 +28,11 @@ use crate::{
     window::{self, MAIN, Motion, SIDE, TOP, Window},
 };
 
-/// Pressed with Ctrl, as in vim, even while typing: the key after it moves
-/// to another window, or with `N` leaves the typing. `Ctrl-w .` sends a
-/// real one.
-pub const ESCAPE: char = 'w';
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Keys go to the terminal in the focused window.
     Terminal,
     Normal,
-}
-
-/// A key that waits for the next one to complete it.
-enum Pending {
-    G,
-    CtrlW,
-    /// `]` or `[`, before `c`: the next run of changes, or the last.
-    Next(bool),
 }
 
 /// A running session, and what is saved about it.
@@ -102,6 +90,8 @@ pub struct App {
     current: usize,
     /// The file or diff that the main window shows in the session's place.
     pub view: Option<View>,
+    /// Keys that stand for other keys, and text for the agent by name.
+    pub config: Config,
     /// The commit `:changes` was told to compare with, in place of where
     /// the branch left the main one; and that it has just been told.
     pub against: Option<String>,
@@ -124,7 +114,8 @@ pub struct App {
     /// Last status or error message, shown until the next key press.
     pub message: String,
     pub should_quit: bool,
-    pending: Option<Pending>,
+    /// The keys pressed so far of a binding that takes more than one.
+    pending: Vec<KeyEvent>,
     /// The number typed before a key: how many times, or which line.
     count: usize,
     /// A command or a search being typed on the bottom row, after the `:`
@@ -280,6 +271,7 @@ impl App {
             sessions: vec![Session::new(shell, saved)],
             current: terminal,
             view: None,
+            config: Config::default(),
             against: None,
             against_changed: false,
             left: None,
@@ -293,7 +285,7 @@ impl App {
             focus: MAIN,
             message: String::new(),
             should_quit: false,
-            pending: None,
+            pending: Vec::new(),
             count: 0,
             line: None,
             search: String::new(),
@@ -470,113 +462,142 @@ impl App {
         bytes
     }
 
-    /// The key pressed while the key after it is awaited, to show.
-    pub fn pending_mark(&self) -> Option<&'static str> {
-        matches!(self.pending, Some(Pending::CtrlW)).then_some("^W")
+    /// Take the config that was read, or say what is wrong with it and keep
+    /// the one there is.
+    pub fn set_config(&mut self, config: Result<Config, String>) {
+        match config {
+            Ok(config) => {
+                self.config = config;
+                // What was wrong with the config before is mended.
+                if self.message.starts_with("config.toml") {
+                    self.message.clear();
+                }
+            }
+            Err(err) => self.message = err,
+        }
     }
 
-    fn dispatch(&mut self, key: KeyEvent) -> Vec<u8> {
+    /// The keys pressed while the one after them is awaited, to show as vim
+    /// does: `^W`, `g`.
+    pub fn pending_mark(&self) -> String {
+        let shown = |key: &KeyEvent| match key.code {
+            KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                format!("^{}", c.to_ascii_uppercase())
+            }
+            KeyCode::Char(c) => c.to_string(),
+            _ => String::new(),
+        };
+        self.pending.iter().map(shown).collect()
+    }
+
+    /// Keys go to what is typed after `:` or `/`, then to the keys of the
+    /// mode, and while typing, all that are not bound go to the agent.
+    fn dispatch(&mut self, pressed: KeyEvent) -> Vec<u8> {
         if self.line.is_some() {
-            self.on_line(key);
+            self.on_line(pressed);
             return Vec::new();
         }
-        match self.pending.take() {
-            // As in vim, `Ctrl-w .` sends a real `Ctrl-w` through.
-            Some(Pending::CtrlW) if key == KeyEvent::from(KeyCode::Char('.')) => return vec![0x17],
-            Some(pending) => {
-                self.on_pending(pending, key);
-                return Vec::new();
-            }
-            None => {}
+        let typing = self.input_shell().is_some();
+        let key = keys::normal(pressed);
+        // A number before a key; `0` alone is a key of its own.
+        if let KeyCode::Char(c @ '0'..='9') = key.code
+            && !typing
+            && self.pending.is_empty()
+            && key.modifiers.is_empty()
+            && (c != '0' || self.count > 0)
+        {
+            self.count = self.count.saturating_mul(10) + (c as usize - '0' as usize);
+            return Vec::new();
         }
-        if let Some(shell) = self.input_shell() {
-            if keys::is_ctrl(key, ESCAPE) {
-                self.pending = Some(Pending::CtrlW);
-                return Vec::new();
+        self.pending.push(key);
+        let map = match typing {
+            true => &self.config.agent,
+            false => &self.config.normal,
+        };
+        if let Some(bind) = map.get(&self.pending).cloned() {
+            self.pending.clear();
+            let count = std::mem::take(&mut self.count);
+            match bind {
+                Bind::Action(action) => self.act(action, count),
+                Bind::Command(text) => self.command(&text),
             }
-            return keys::encode(key, shell.mode().contains(TermMode::APP_CURSOR));
+        } else if !map.keys().any(|keys| keys.starts_with(&self.pending)) {
+            // Keys that lead to nothing are dropped, but for one typed to
+            // the agent, which is the agent's.
+            let alone = self.pending.len() == 1;
+            self.pending.clear();
+            self.count = 0;
+            if let Some(shell) = self.input_shell().filter(|_| alone) {
+                return keys::encode(pressed, shell.mode().contains(TermMode::APP_CURSOR));
+            }
         }
-        self.on_normal(key);
         Vec::new()
     }
 
-    fn on_pending(&mut self, pending: Pending, key: KeyEvent) {
-        use KeyCode::{Char, Left, Right};
-        let count = std::mem::take(&mut self.count);
-        match (pending, key.code) {
-            (Pending::CtrlW, key @ (Char('h' | 'l') | Left | Right)) => self.focus_toward(key),
-            (Pending::CtrlW, Char('N')) => self.enter_normal(),
-            (Pending::G, Char('t')) if count > 0 => self.go_to_session(count),
-            (Pending::G, Char('t')) => self.cycle_session(1),
-            (Pending::G, Char('T')) => self.cycle_session(-(count.max(1) as isize)),
-            (Pending::G, Char('g')) if count == 0 => self.motion(Motion::Row(0)),
-            (Pending::G, Char('g')) => self.go_to(count),
-            (Pending::Next(forward), Char('c')) => self.next_hunk(forward),
-            // A key that completes nothing is dropped.
-            _ => {}
-        }
-    }
-
-    fn on_normal(&mut self, key: KeyEvent) {
+    /// Do what a key is bound to, `count` being the number typed before it.
+    fn act(&mut self, action: Action, count: usize) {
+        use Action::*;
+        let times = count.max(1);
         let half = (self.windows[self.focus].area.height as isize / 2).max(1);
-        let count = std::mem::take(&mut self.count);
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return match key.code {
-                KeyCode::Char('w') => self.pending = Some(Pending::CtrlW),
-                KeyCode::Char(c @ ('d' | 'u')) => self.scroll(c == 'd', half),
-                // Back from the file or diff that was gone to, as from a
-                // jump in vim. With none open there is nowhere to go back from.
-                KeyCode::Char('o') if self.view.is_some() => self.show_session(self.current),
-                _ => {}
-            };
-        }
-        match key.code {
-            KeyCode::Char('V') if self.focus == MAIN => self.toggle_visual(),
-            KeyCode::Esc => self.visual = None,
-            KeyCode::Char('y') if self.visual.is_some() => self.yank(),
-            KeyCode::Char('p') => self.put(),
-            // A number before a key; `0` alone is the start of the line.
-            KeyCode::Char(c @ '0'..='9') if c != '0' || count > 0 => {
-                self.count = count.saturating_mul(10) + (c as usize - '0' as usize);
-            }
-            KeyCode::Char('j') | KeyCode::Down => self.motion(Motion::Down(count.max(1))),
-            KeyCode::Char('k') | KeyCode::Up => self.motion(Motion::Up(count.max(1))),
-            KeyCode::Char(c @ (']' | '[')) => self.pending = Some(Pending::Next(c == ']')),
-            KeyCode::Char(c @ (':' | '/')) => self.line = Some(c.to_string()),
-            KeyCode::Char(c @ ('n' | 'N')) => self.find(c == 'n'),
+        let in_diff = self.focus == MAIN && matches!(self.view, Some(View::Diff(..)));
+        match action {
+            Down => self.motion(Motion::Down(times)),
+            Up => self.motion(Motion::Up(times)),
             // A diff's rows have no text for the cursor to move along; these
             // move the text instead, as in vim when lines are not wrapped.
-            KeyCode::Char('h' | 'l' | '0' | '$') | KeyCode::Left | KeyCode::Right
-                if self.focus == MAIN && matches!(self.view, Some(View::Diff(..))) =>
-            {
-                let by = match key.code {
-                    KeyCode::Char('h') | KeyCode::Left => -(count.max(1) as isize),
-                    KeyCode::Char('0') => isize::MIN,
-                    KeyCode::Char('$') => isize::MAX,
-                    _ => count.max(1) as isize,
+            Left | Right | LineStart | LineEnd if in_diff => {
+                let by = match action {
+                    Left => -(times as isize),
+                    LineStart => isize::MIN,
+                    LineEnd => isize::MAX,
+                    _ => times as isize,
                 };
                 let window = self.windows[MAIN];
                 if let Some(View::Diff(diff, _)) = &mut self.view {
                     diff.slide(by, window.row, window.area.width);
                 }
             }
-            KeyCode::Char('h') | KeyCode::Left => self.motion(Motion::Left),
-            KeyCode::Char('l') | KeyCode::Right => self.motion(Motion::Right),
-            KeyCode::Char(c @ ('w' | 'b' | 'e')) => self.motion(Motion::Word(c)),
-            KeyCode::Char('0') => self.motion(Motion::LineStart),
-            KeyCode::Char('$') => self.motion(Motion::LineEnd),
-            KeyCode::Char('G') => self.go_to(count),
-            KeyCode::Char('g') => (self.count, self.pending) = (count, Some(Pending::G)),
+            Left => self.motion(Motion::Left),
+            Right => self.motion(Motion::Right),
+            LineStart => self.motion(Motion::LineStart),
+            LineEnd => self.motion(Motion::LineEnd),
+            WordNext => self.motion(Motion::Word('w')),
+            WordBack => self.motion(Motion::Word('b')),
+            WordEnd => self.motion(Motion::Word('e')),
+            Top if count == 0 => self.motion(Motion::Row(0)),
+            Top | Bottom => self.go_to(count),
+            HalfPageDown => self.scroll(true, half),
+            HalfPageUp => self.scroll(false, half),
+            NextChange => self.next_hunk(true),
+            PrevChange => self.next_hunk(false),
+            NextTab if count > 0 => self.go_to_session(count),
+            NextTab => self.cycle_session(1),
+            PrevTab => self.cycle_session(-(times as isize)),
+            FocusLeft => self.focus_on(MAIN),
+            FocusRight => self.focus_on(SIDE),
+            LeaveTyping => self.enter_normal(),
             // Back to typing, where there is a session to type in.
-            KeyCode::Char('i' | 'a') if self.focus == MAIN && self.visual.is_none() => {
-                match self.view {
-                    None => self.windows[MAIN].insert = true,
-                    Some(_) => self.message = "This is for reading".into(),
-                }
-            }
-            KeyCode::Enter => self.open_under_cursor(),
-            KeyCode::Char('-') => self.tree_up(),
-            _ => {}
+            Type if self.focus == MAIN && self.visual.is_none() => match self.view {
+                None => self.windows[MAIN].insert = true,
+                Some(_) => self.message = "This is for reading".into(),
+            },
+            Type => {}
+            Open => self.open_under_cursor(),
+            Parent => self.tree_up(),
+            // Back from the file or diff that was gone to, as from a jump
+            // in vim. With none open there is nowhere to go back from.
+            Back if self.view.is_some() => self.show_session(self.current),
+            Back => {}
+            SelectLines if self.focus == MAIN => self.toggle_visual(),
+            SelectLines => {}
+            Cancel => self.visual = None,
+            Yank if self.visual.is_some() => self.yank(),
+            Yank => {}
+            Put => self.put(),
+            Command => self.line = Some(":".into()),
+            Search => self.line = Some("/".into()),
+            SearchNext => self.find(true),
+            SearchPrev => self.find(false),
         }
     }
 
@@ -974,7 +995,6 @@ impl App {
         match text {
             "q" | "q!" | "wq" | "x" => self.close_view(),
             "files" => self.show_in_side(Side::Files),
-            "commit" => self.ask("Commit and push."),
             "changes" => self.compare_with(None),
             _ if text.starts_with("changes ") => {
                 let name = text["changes ".len()..].trim();
@@ -991,6 +1011,11 @@ impl App {
                     Some(dir) => self.new_session_in(dir),
                     None => self.message = format!("Not a folder: {name}"),
                 }
+            }
+            // Text for the agent that the config has a name for.
+            _ if self.config.prompts.contains_key(text) => {
+                let prompt = self.config.prompts[text].clone();
+                self.ask(&prompt);
             }
             _ => match text.parse() {
                 Ok(line) => self.go_to(line),
@@ -1078,15 +1103,8 @@ impl App {
         (window.row, window.col) = (cursor.row, cursor.col);
     }
 
-    /// Move focus to the window on that side of this one, if it is on screen:
-    /// the side column is right of the main window.
-    fn focus_toward(&mut self, key: KeyCode) {
-        use KeyCode::{Char, Left, Right};
-        let to = match (self.focus, key) {
-            (MAIN, Char('l') | Right) => SIDE,
-            (SIDE, Char('h') | Left) => MAIN,
-            _ => return,
-        };
+    /// Move focus to the main window or the side column, if it is on screen.
+    fn focus_on(&mut self, to: usize) {
         if self.windows[to].is_visible() {
             self.focus = to;
         }
@@ -1217,7 +1235,7 @@ pub mod tests {
 
     /// Press the escape key, then `keys`.
     fn escape(app: &mut App, keys: &str) -> Vec<u8> {
-        let mut out = app.on_key(ctrl(ESCAPE));
+        let mut out = app.on_key(ctrl('w'));
         out.extend(feed(app, keys));
         out
     }
@@ -1290,11 +1308,12 @@ pub mod tests {
     }
 
     #[test]
-    fn ctrl_w_dot_sends_ctrl_w_and_ctrl_w_n_stops_typing_as_in_vim() {
+    fn ctrl_w_waits_and_ctrl_w_n_stops_typing_as_in_vim() {
         let mut app = app("");
         assert!(app.on_key(ctrl('w')).is_empty());
-        assert_eq!(app.pending_mark(), Some("^W"));
-        assert_eq!(feed(&mut app, "."), [0x17]);
+        assert_eq!(app.pending_mark(), "^W");
+        // A key that means nothing after it is dropped, and typing goes on.
+        assert!(feed(&mut app, ".").is_empty());
         assert_eq!(feed(&mut app, "jk:"), b"jk:");
         escape(&mut app, "N");
         assert_eq!(app.mode(), Mode::Normal);
@@ -1610,6 +1629,82 @@ pub mod tests {
     }
 
     #[test]
+    fn the_window_key_can_be_another_and_ctrl_w_then_goes_to_the_agent() {
+        let mut app = app("");
+        app.config = crate::config::with("termwinkey = \"<C-a>\"").unwrap();
+        // While typing, the key that was Ctrl-w is the agent's again.
+        assert_eq!(app.on_key(ctrl('w')), [0x17]);
+        app.on_key(ctrl('a'));
+        assert_eq!(app.pending_mark(), "^A");
+        feed(&mut app, "l");
+        assert_eq!((app.focus, app.mode()), (SIDE, Mode::Normal));
+        // In Normal mode Ctrl-w is Ctrl-w whatever the config says, as in vim.
+        app.on_key(ctrl('w'));
+        feed(&mut app, "h");
+        assert_eq!(app.focus, MAIN);
+    }
+
+    #[test]
+    fn a_config_gives_keys_takes_them_away_and_binds_commands() {
+        let mut app = app("a\r\nb\r\nc");
+        let config = "[normal]\nj = \"up\"\nk = \"down\"\no = \"open\"\n\"<Space>q\" = \":q\"\n\
+                      G = \"\"\n[agent]\n\"<C-n>\" = \"leave_typing\"\n";
+        app.config = crate::config::with(config).unwrap();
+        // One key leaves typing; the rest are still the agent's.
+        assert_eq!(feed(&mut app, "o"), b"o");
+        assert!(app.on_key(ctrl('n')).is_empty());
+        assert_eq!(app.mode(), Mode::Normal);
+        // j and k change places, and a key taken away does nothing.
+        let row = app.windows[MAIN].row;
+        feed(&mut app, "j");
+        assert_eq!(app.windows[MAIN].row, row - 1);
+        feed(&mut app, "k");
+        assert_eq!(app.windows[MAIN].row, row);
+        feed(&mut app, "ggG");
+        assert_eq!(app.windows[MAIN].row, 0);
+        // Not in what is typed after `:`, where an `o` is an `o`.
+        feed(&mut app, ":o");
+        assert_eq!(app.line.as_deref(), Some(":o"));
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        // `o` opens as Enter does: the sample tree's files are not on disk,
+        // which opening one says.
+        app.on_key(ctrl('w'));
+        feed(&mut app, "lkko");
+        assert!(app.message.starts_with("Cannot open main.rs"));
+        // Keys in a row run a command; the first waits for the second.
+        feed(&mut app, " ");
+        assert_eq!(app.pending_mark(), " ");
+        feed(&mut app, "q");
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn the_config_names_text_for_the_agent_and_a_bad_one_is_said() {
+        let mut app = app("");
+        app.sessions[0].hears(false, true);
+        let prompts = [("review", "Review it."), ("q", "Never sent.")];
+        let prompts = prompts.map(|(name, text)| (name.to_string(), text.to_string()));
+        app.config.prompts.extend(prompts);
+        escape(&mut app, "l");
+        feed(&mut app, ":review\n");
+        assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
+        // The one there is without a config, and vilu's own commands first.
+        escape(&mut app, "l");
+        feed(&mut app, ":commit\n");
+        assert_eq!(app.focus, MAIN);
+        escape(&mut app, "N");
+        feed(&mut app, ":q\n");
+        assert!(app.should_quit);
+
+        // A config that cannot be read leaves the one there is.
+        app.set_config(Err("config.toml: <F99> is not a key".into()));
+        assert_eq!(app.message, "config.toml: <F99> is not a key");
+        assert!(app.config.prompts.contains_key("review"));
+        app.set_config(Ok(Config::default()));
+        assert!(!app.config.prompts.contains_key("review"));
+    }
+
+    #[test]
     fn a_search_goes_to_the_rows_that_match_and_round() {
         let (mut app, root) = reading_a_long_file("app-search");
         let row = |app: &App| app.windows[app.focus].row;
@@ -1738,11 +1833,11 @@ pub mod tests {
     #[test]
     fn ctrl_w_waits_for_the_key_after_it_however_long() {
         let mut app = app("");
-        app.on_key(ctrl(ESCAPE));
+        app.on_key(ctrl('w'));
         std::thread::sleep(Duration::from_millis(50));
-        assert!(app.pending_mark().is_some());
+        assert_eq!(app.pending_mark(), "^W");
         feed(&mut app, "l");
-        assert_eq!((app.focus, app.pending_mark()), (1, None));
+        assert_eq!((app.focus, app.pending_mark().as_str()), (1, ""));
     }
 
     #[test]

@@ -2,8 +2,14 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-pub fn is_ctrl(key: KeyEvent, c: char) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
+/// The key as it is compared with one written in the config: a character
+/// says by itself whether Shift was held.
+pub fn normal(key: KeyEvent) -> KeyEvent {
+    let shift = match key.code {
+        KeyCode::Char(_) => KeyModifiers::SHIFT,
+        _ => KeyModifiers::NONE,
+    };
+    KeyEvent::new(key.code, key.modifiers - shift)
 }
 
 /// `app_cursor` is the inner terminal's application-cursor-keys mode.

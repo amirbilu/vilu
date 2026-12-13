@@ -1,0 +1,56 @@
+# Every key vilu has, in the format of the config file: a key, or keys in a
+# row, and what it does. A config changes these one by one; "" takes a key
+# away, and ":name" runs a command or sends a prompt.
+
+# Normal mode.
+[normal]
+"h" = "left"
+"j" = "down"
+"k" = "up"
+"l" = "right"
+"<Left>" = "left"
+"<Down>" = "down"
+"<Up>" = "up"
+"<Right>" = "right"
+"0" = "line_start"
+"$" = "line_end"
+"w" = "word_next"
+"b" = "word_back"
+"e" = "word_end"
+"gg" = "top"
+"G" = "bottom"
+"<C-d>" = "half_page_down"
+"<C-u>" = "half_page_up"
+"]c" = "next_change"
+"[c" = "prev_change"
+"gt" = "next_tab"
+"gT" = "prev_tab"
+"<C-w>h" = "focus_left"
+"<C-w>l" = "focus_right"
+"<C-w><Left>" = "focus_left"
+"<C-w><Right>" = "focus_right"
+"i" = "type"
+"a" = "type"
+"<CR>" = "open"
+"-" = "parent"
+"<C-o>" = "back"
+"V" = "select_lines"
+"<Esc>" = "cancel"
+"y" = "yank"
+"p" = "put"
+":" = "command"
+"/" = "search"
+"n" = "search_next"
+"N" = "search_prev"
+
+# While typing to the agent, where every other key is the agent's.
+[agent]
+"<C-w>N" = "leave_typing"
+"<C-w>h" = "focus_left"
+"<C-w>l" = "focus_right"
+"<C-w><Left>" = "focus_left"
+"<C-w><Right>" = "focus_right"
+
+# Text for the agent, by the name of the command that sends it.
+[prompts]
+commit = "Commit and push."

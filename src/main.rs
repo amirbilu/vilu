@@ -2,6 +2,7 @@ mod agent;
 mod app;
 mod buffer;
 mod changes;
+mod config;
 mod diff;
 mod file;
 mod git;
@@ -72,6 +73,9 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
         .and_then(|dir| state::file(&dir));
     let mut saved = state_file.as_deref().and_then(state::load);
     let (mut app, mut term_events) = App::new(terminal.size()?.into(), &command, saved.clone())?;
+    // The config is read now, and again whenever it is written.
+    let mut config_written = config::modified();
+    app.set_config(config::load());
     let mut events = EventStream::new();
     // The tree follows the current session when its directory changes, but
     // is otherwise free to show a different one.
@@ -170,6 +174,11 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 tree_stale = false;
                 app.refresh_file();
                 persist(&mut app, state_file.as_deref(), &mut saved);
+                let written = config::modified();
+                if written != config_written {
+                    config_written = written;
+                    app.set_config(config::load());
+                }
                 // An agent that stopped in a tab out of sight rings the bell.
                 if std::mem::take(&mut app.bell) {
                     execute!(io::stdout(), Print('\x07'))?;
