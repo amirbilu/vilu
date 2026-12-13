@@ -1,7 +1,10 @@
 //! Word of files changing under a directory, so that it need not be read
 //! again and again to find out.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use ignore::WalkBuilder;
 use notify::{ErrorKind, Event, EventKind, RecursiveMode, Watcher, event::ModifyKind};
@@ -28,10 +31,28 @@ impl Watch {
     /// with what git itself keeps there. `None` when there are too many, or
     /// the system will not watch them.
     pub fn new(root: &Path, news: UnboundedSender<Change>) -> Option<Watch> {
+        // macOS watches a directory with all that is under it, and only a
+        // few of them at a time; the others watch any number, one by one.
+        Watch::start(root, news, cfg!(target_os = "macos"))
+    }
+
+    /// As `new`. With `whole`, the system is asked for everything under
+    /// `root`, and what is not in a directory of ours is left out here.
+    fn start(root: &Path, news: UnboundedSender<Change>, whole: bool) -> Option<Watch> {
+        let mut directories = directories(root)?;
+        // A commit or a change of branch shows in the repository's own files.
+        directories.extend(Some(root.join(".git")).filter(|git| git.is_dir()));
+        let ours: HashSet<PathBuf> = directories.iter().cloned().collect();
         let report = move |event: notify::Result<Event>| {
             let Ok(event) = event else {
                 return;
             };
+            let is_ours = |path: &PathBuf| {
+                ours.contains(path) || path.parent().is_some_and(|dir| ours.contains(dir))
+            };
+            if !event.paths.is_empty() && !event.paths.iter().any(is_ours) {
+                return;
+            }
             let named = matches!(
                 event.kind,
                 EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
@@ -45,11 +66,15 @@ impl Watch {
             let _ = news.send(change);
         };
         let mut watcher = notify::recommended_watcher(report).ok()?;
-        let directories = directories(root)?;
-        // A commit or a change of branch shows in the repository's own files.
-        let git = Some(root.join(".git")).filter(|git| git.is_dir());
-        for dir in directories.iter().chain(&git) {
-            match watcher.watch(dir, RecursiveMode::NonRecursive) {
+        let mode = match whole {
+            true => RecursiveMode::Recursive,
+            false => RecursiveMode::NonRecursive,
+        };
+        if whole {
+            directories.truncate(1);
+        }
+        for dir in &directories {
+            match watcher.watch(dir, mode) {
                 Err(err) if matches!(err.kind, ErrorKind::MaxFilesWatch) => return None,
                 // The top directory must be watched; one under it may have
                 // gone since it was listed.
@@ -151,6 +176,47 @@ mod tests {
         crate::git::diff(&root, &status.files[0], status.against.as_deref());
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(news.try_recv().ok(), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// As on macOS, where the system tells of everything under the root.
+    #[test]
+    fn watching_the_whole_root_leaves_out_what_git_ignores() {
+        let root = fixture("watch-whole");
+        fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        let (changes, mut news) = unbounded_channel();
+        let _watch = Watch::start(&root, changes, true).unwrap();
+
+        fs::write(root.join("target/debug/built"), "x").unwrap();
+        fs::create_dir(root.join(".git/objects")).unwrap();
+        fs::write(root.join(".git/objects/one"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        // The directory git made is in `.git`; what is put in it is not.
+        while let Ok(change) = news.try_recv() {
+            assert_eq!(change, Change::Directories);
+        }
+        fs::write(root.join("b/d/new.txt"), "x").unwrap();
+        assert!(reported(&mut news).contains(&Change::Files));
+        fs::write(root.join(".git/HEAD"), "x").unwrap();
+        assert!(reported(&mut news).contains(&Change::Files));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// macOS watches some twenty places for a program, by default.
+    #[test]
+    fn a_root_of_many_directories_is_watched() {
+        let root = fixture("watch-many");
+        for n in 0..40 {
+            fs::create_dir(root.join(format!("dir{n}"))).unwrap();
+        }
+        let (changes, mut news) = unbounded_channel();
+        let _watch = Watch::new(&root, changes).unwrap();
+        // What made the directories may still be told of, on macOS.
+        std::thread::sleep(Duration::from_millis(300));
+        while news.try_recv().is_ok() {}
+        fs::write(root.join("dir39/new.txt"), "x").unwrap();
+        assert!(reported(&mut news).contains(&Change::Files));
         fs::remove_dir_all(&root).unwrap();
     }
 

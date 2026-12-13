@@ -186,7 +186,7 @@ impl App {
             match start(0, &plan) {
                 Ok(shell) => started.push((shell, plan)),
                 Err(err) => {
-                    let shell = Shell::spawn(0, size, &[], None, events.clone())?;
+                    let shell = Shell::spawn(0, size, &[], Some(here.clone()), events.clone())?;
                     message = format!("{err}. Started your shell instead.");
                     session_command.clear();
                     started.push((shell, Saved::fresh(&[], here.clone())));

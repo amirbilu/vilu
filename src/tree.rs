@@ -248,7 +248,9 @@ pub mod tests {
             fs::write(root.join(file), "").unwrap();
         }
         fs::write(root.join("a.txt"), "hello\n\tworld\n").unwrap();
-        root
+        // The name the system itself gives it, where the one for temporary
+        // files is a link, as on macOS.
+        root.canonicalize().unwrap()
     }
 
     fn rows(tree: &Tree) -> Vec<String> {

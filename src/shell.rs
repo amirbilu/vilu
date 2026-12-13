@@ -95,6 +95,15 @@ impl Shell {
         events: Events,
     ) -> io::Result<Shell> {
         let proxy = Proxy { id, events };
+        // Named, the shell is run as it is: left to the system, macOS would
+        // run it under `login`, whose directory is not ours to ask for.
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|shell| !shell.is_empty());
+        let command = match command.is_empty() {
+            true => shell.as_slice(),
+            false => command,
+        };
         let options = tty::Options {
             shell: command
                 .split_first()
@@ -334,5 +343,19 @@ mod tests {
         assert!(buf[(0, 0)].modifier.contains(Modifier::BOLD));
         assert_eq!(buf[(3, 0)].fg, Color::Reset);
         assert_eq!(buf[(4, 0)].fg, Color::Rgb(1, 2, 3));
+    }
+    #[test]
+    fn with_no_command_the_shell_runs_where_it_was_asked_to() {
+        let dir = crate::tree::tests::fixture("shell-bare");
+        let size = Size { cols: 10, lines: 2 };
+        let events = mpsc::unbounded_channel().0;
+        let shell = Shell::spawn(0, size, &[], Some(dir.clone()), events).unwrap();
+        // It is there a moment after it is started.
+        let found = (0..100).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            shell.cwd().filter(|cwd| *cwd == dir)
+        });
+        assert_eq!(found, Some(dir.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

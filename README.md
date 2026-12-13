@@ -44,6 +44,17 @@ Needs [Claude Code](https://claude.com/claude-code) and `git`. Builds for Linux
 `cargo install --git https://github.com/amirbilu/vilu`.
 
 <details>
+<summary>On macOS</summary>
+
+- Colors need a terminal with 24-bit color: iTerm2, Ghostty, kitty, WezTerm,
+  or Terminal.app from macOS 26.
+- Turn on "Use Option as Meta key" for Claude Code's Option keys to arrive.
+- A release downloaded with a browser is held back by Gatekeeper; the
+  installer above is not. To let it run: `xattr -d com.apple.quarantine vilu`.
+
+</details>
+
+<details>
 <summary>Options and uninstalling</summary>
 
 - `VILU_INSTALL_DIR` installs somewhere other than `~/.local/bin`.

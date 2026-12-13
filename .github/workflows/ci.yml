@@ -44,6 +44,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --all-targets
-      # The tests assume Linux paths here and there, so macOS only builds.
-      - if: runner.os == 'Linux'
-        run: cargo test --locked
+      # With the few open files macOS gives a program by default, which is
+      # what limits how much of a repository it watches.
+      - run: ulimit -n 256 && cargo test --locked
