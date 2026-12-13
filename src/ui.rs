@@ -101,8 +101,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let position = match &app.line {
         Some(text) => {
             frame.render_widget(Clear, bottom);
-            frame.render_widget(Paragraph::new(format!(":{text}")), bottom);
-            let typed = 1 + Line::from(text.as_str()).width() as u16;
+            frame.render_widget(Paragraph::new(text.as_str()), bottom);
+            let typed = Line::from(text.as_str()).width() as u16;
             Some(Position::new(bottom.x + typed, bottom.y))
         }
         None => cursor(app),

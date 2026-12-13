@@ -127,8 +127,11 @@ pub struct App {
     pending: Option<Pending>,
     /// The number typed before a key: how many times, or which line.
     count: usize,
-    /// A command being typed after `:` on the bottom row.
+    /// A command or a search being typed on the bottom row, after the `:`
+    /// or `/` it begins with.
     pub line: Option<String>,
+    /// What was last searched for.
+    search: String,
     /// The row a selection of lines in the main window began on, while
     /// one is being made with `V`. It runs from there to the cursor.
     pub visual: Option<usize>,
@@ -293,6 +296,7 @@ impl App {
             pending: None,
             count: 0,
             line: None,
+            search: String::new(),
             visual: None,
             register: String::new(),
             command,
@@ -519,8 +523,7 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
                 KeyCode::Char('w') => self.pending = Some(Pending::CtrlW),
-                KeyCode::Char('d') => self.motion(Motion::Scroll(half)),
-                KeyCode::Char('u') => self.motion(Motion::Scroll(-half)),
+                KeyCode::Char(c @ ('d' | 'u')) => self.scroll(c == 'd', half),
                 // Back from the file or diff that was gone to, as from a
                 // jump in vim. With none open there is nowhere to go back from.
                 KeyCode::Char('o') if self.view.is_some() => self.show_session(self.current),
@@ -539,7 +542,8 @@ impl App {
             KeyCode::Char('j') | KeyCode::Down => self.motion(Motion::Down(count.max(1))),
             KeyCode::Char('k') | KeyCode::Up => self.motion(Motion::Up(count.max(1))),
             KeyCode::Char(c @ (']' | '[')) => self.pending = Some(Pending::Next(c == ']')),
-            KeyCode::Char(':') => self.line = Some(String::new()),
+            KeyCode::Char(c @ (':' | '/')) => self.line = Some(c.to_string()),
+            KeyCode::Char(c @ ('n' | 'N')) => self.find(c == 'n'),
             // A diff's rows have no text for the cursor to move along; these
             // move the text instead, as in vim when lines are not wrapped.
             KeyCode::Char('h' | 'l' | '0' | '$') | KeyCode::Left | KeyCode::Right
@@ -739,6 +743,25 @@ impl App {
         }
     }
 
+    /// Half a page down or up. A program that has the whole screen keeps
+    /// what is off it to itself, and is asked for that as with Page Down
+    /// and Page Up.
+    fn scroll(&mut self, down: bool, half: isize) {
+        let whole = |shell: &&Shell| shell.mode().contains(TermMode::ALT_SCREEN);
+        let showing = self.focus == MAIN && self.view.is_none();
+        match self.shell().filter(|_| showing).filter(whole) {
+            Some(shell) => {
+                let page = if down {
+                    KeyCode::PageDown
+                } else {
+                    KeyCode::PageUp
+                };
+                shell.write(keys::encode(KeyEvent::from(page), false));
+            }
+            None => self.motion(Motion::Scroll(if down { half } else { -half })),
+        }
+    }
+
     /// Ask the current session's agent for this, as if it were typed there
     /// and entered, and go to the session to see it done.
     fn ask(&mut self, text: &str) {
@@ -903,13 +926,47 @@ impl App {
         };
         match key.code {
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
-            KeyCode::Backspace if !text.is_empty() => drop(text.pop()),
-            KeyCode::Enter => return self.command(text.trim()),
+            KeyCode::Backspace if text.len() > 1 => drop(text.pop()),
+            KeyCode::Enter if text.starts_with(':') => return self.command(text[1..].trim()),
+            // With nothing typed, the last search again.
+            KeyCode::Enter => {
+                if text.len() > 1 {
+                    self.search = text[1..].to_string();
+                }
+                return self.find(true);
+            }
             // Esc, or Backspace on nothing, gives up.
             KeyCode::Esc | KeyCode::Backspace => return,
             _ => {}
         }
         self.line = Some(text);
+    }
+
+    /// Go to the next row of the focused window that has what was last
+    /// searched for, or the one before, round the ends. Capitals in it must
+    /// match; without any, either case does.
+    fn find(&mut self, forward: bool) {
+        let pattern = &self.search;
+        let Some(buffer) = self.shown(self.focus).filter(|_| !pattern.is_empty()) else {
+            return;
+        };
+        let fold = !pattern.contains(char::is_uppercase);
+        let (rows, row) = (buffer.line_count(), self.windows[self.focus].row);
+        let found = (1..=rows).find_map(|step| {
+            let at = (if forward {
+                row + step
+            } else {
+                row + rows - step
+            }) % rows;
+            let text = buffer.search_text(at);
+            let text = if fold { text.to_lowercase() } else { text };
+            let byte = text.find(pattern.as_str())?;
+            Some((at, text[..byte].chars().count()))
+        });
+        match found {
+            Some(at) => (self.windows[self.focus].row, self.windows[self.focus].col) = at,
+            None => self.message = format!("Pattern not found: {pattern}"),
+        }
     }
 
     /// Run what was typed after `:`, of the little that has a meaning here.
@@ -1549,6 +1606,29 @@ pub mod tests {
         feed(&mut app, ":commit\n");
         assert!(app.view.is_none());
         assert_eq!((app.focus, app.mode()), (MAIN, Mode::Terminal));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_search_goes_to_the_rows_that_match_and_round() {
+        let (mut app, root) = reading_a_long_file("app-search");
+        let row = |app: &App| app.windows[app.focus].row;
+        // In the file's text, on to the next and back to the one before.
+        feed(&mut app, "/line 4\n");
+        assert_eq!(row(&app), 3);
+        feed(&mut app, "n");
+        assert_eq!(row(&app), 39);
+        feed(&mut app, "N");
+        assert_eq!(row(&app), 3);
+        feed(&mut app, "/nowhere\n");
+        assert_eq!(
+            (row(&app), app.message.as_str()),
+            (3, "Pattern not found: nowhere")
+        );
+        // Backspace on nothing gives a search up, and the last one stands.
+        feed(&mut app, "/");
+        app.on_key(KeyEvent::from(KeyCode::Backspace));
+        assert!(app.line.is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

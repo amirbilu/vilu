@@ -72,7 +72,8 @@ The mode sits at the end of the tab row: **AGENT** while you type to Claude,
 | `i` `a`                 | back to typing                                    |
 | `h j k l` `w b e` `0 $` | move; in a diff, `h l 0 $` slide long lines       |
 | `gg` `G` `42G` `5j`     | jump; counts work                                 |
-| `Ctrl-d` `Ctrl-u`       | half a page                                       |
+| `Ctrl-d` `Ctrl-u`       | half a page; in the agent, its own history        |
+| `/` `n` `N`             | search the window; next, previous match           |
 | `]c` `[c`               | next, previous change in a diff                   |
 | `gt` `gT` `3gt`         | next, previous, third session                     |
 | `Enter` `-`             | open what's under the cursor; up a folder         |
