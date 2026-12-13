@@ -2,6 +2,8 @@
 
 <p align="center"><b>A vim-inspired workspace for the age of agents.</b></p>
 
+<p align="center"><a href="https://amirbilu.github.io/vilu/">amirbilu.github.io/vilu</a></p>
+
 <p align="center">
   <a href="https://github.com/amirbilu/vilu/releases/latest"><img src="https://img.shields.io/github/v/release/amirbilu/vilu?color=7aa2f7" alt="Latest release"></a>
   <a href="https://github.com/amirbilu/vilu/actions/workflows/ci.yml"><img src="https://github.com/amirbilu/vilu/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
