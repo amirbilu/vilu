@@ -611,20 +611,23 @@ impl App {
     /// is shown, a change shows its diff.
     fn open_under_cursor(&mut self) {
         let row = self.windows[self.focus].row;
-        match self.focus {
+        let opened = match self.focus {
             SIDE if self.in_files() => {
                 let Some(entry) = self.tree.entry(row) else {
                     return;
                 };
-                let path = entry.path.clone();
-                if entry.is_dir {
+                let (path, is_dir) = (entry.path.clone(), entry.is_dir);
+                if is_dir {
                     self.tree.toggle(&path);
-                } else {
-                    self.open_file(&path);
                 }
+                !is_dir && self.open_file(&path)
             }
             SIDE => self.show_diff(row),
-            _ => {}
+            _ => false,
+        };
+        // What is opened is gone to, to be read, as from vim's list of files.
+        if opened {
+            self.focus = MAIN;
         }
     }
 
@@ -878,13 +881,15 @@ impl App {
 
     /// Show the diff of the change on `row` in the main window, leaving the
     /// cursor in the list to go on to the next.
-    fn show_diff(&mut self, row: usize) {
+    /// Show the diff of the change on this row of the list. Whether there
+    /// is one.
+    fn show_diff(&mut self, row: usize) -> bool {
         let change = self.changes.git.as_ref().and_then(|git| {
             let change = self.changes.change(row)?.clone();
             Some((git.root.clone(), change, git.against.clone()))
         });
         let Some((root, file, against)) = change else {
-            return;
+            return false;
         };
         let diff = Diff::new(file.clone(), git::diff(&root, &file, against.as_deref()));
         // Reading starts at the first change, wherever in the file it is,
@@ -899,6 +904,7 @@ impl App {
             let window = &mut self.windows[MAIN];
             (window.row, window.top) = (row, top);
         }
+        true
     }
 
     /// Take the file or diff out of the main window, keeping a diff's place.
@@ -1087,14 +1093,17 @@ impl App {
 
     /// Show a file's text in the main window, leaving the cursor in the
     /// tree to go on to another.
-    fn open_file(&mut self, path: &Path) {
+    /// Whether it could be.
+    fn open_file(&mut self, path: &Path) -> bool {
         match File::open(path) {
             Ok(file) => self.show_view(View::File(file), 0),
             Err(err) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 self.message = format!("Cannot open {name}: {err}");
+                return false;
             }
         }
+        true
     }
 
     /// Put a file or diff in the main window with the cursor on `row`. There
@@ -1456,8 +1465,8 @@ pub mod tests {
         let mut app = app_in(root.clone());
         escape(&mut app, "l");
         feed(&mut app, "G\n");
-        // The file is in the main window; the cursor stays in the tree.
-        assert_eq!((app.focus, app.view.is_some()), (1, true));
+        // The file is in the main window, and gone to.
+        assert_eq!((app.focus, app.view.is_some()), (0, true));
         assert_eq!(main_row(&app, 1).0, "    world");
         escape(&mut app, "h");
         feed(&mut app, "j$");
@@ -1791,7 +1800,7 @@ pub mod tests {
         let left = app.left.clone().unwrap();
         assert_eq!((left.1.as_str(), left.2), ("a.rs", 5));
         // The first row of the changes is their heading.
-        app.show_diff(1);
+        let _ = app.show_diff(1);
         assert_eq!(app.windows[MAIN].row, 5);
         assert!(app.left.is_none());
     }
@@ -1989,13 +1998,14 @@ pub mod tests {
         });
         escape(&mut app, "l");
         feed(&mut app, ":changes\njj\n");
-        // The diff is in the main window; the cursor stays in the list.
-        assert_eq!((app.focus, app.view.is_some()), (1, true));
+        // The diff is in the main window, and gone to.
+        assert_eq!((app.focus, app.view.is_some()), (0, true));
         assert_eq!(main_row(&app, 0).0, "? b.txt");
         assert_eq!(app.diff_shown().unwrap().1, file('?', "b.txt"));
         assert!(app.diff_is_plain());
 
         // Another file takes its place, and fresh lines replace old ones.
+        escape(&mut app, "l");
         feed(&mut app, "k\n");
         assert_eq!(
             (app.view.is_some(), main_row(&app, 0).0),
