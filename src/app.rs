@@ -1049,6 +1049,13 @@ impl App {
                     None => self.message = format!("Not a folder: {name}"),
                 }
             }
+            _ if text.starts_with("worktree ") => {
+                let branch = text["worktree ".len()..].trim();
+                match git::worktree(&self.here(), branch) {
+                    Ok(dir) => self.new_session_in(dir),
+                    Err(err) => self.message = err,
+                }
+            }
             // Text for the agent that the config has a name for.
             _ if self.config.prompts.contains_key(text) => {
                 let prompt = self.config.prompts[text].clone();
@@ -1288,6 +1295,38 @@ pub mod tests {
         app.sessions[0].saved.dir = root.clone();
         app.home = root;
         app
+    }
+
+    #[test]
+    fn worktree_starts_a_session_in_a_new_worktree_of_the_branch() {
+        let root = std::fs::canonicalize(tree::tests::fixture("app-worktree")).unwrap();
+        let name = root.file_name().unwrap().to_string_lossy();
+        let beside = root.with_file_name(format!("{name}-fix-it"));
+        let _ = std::fs::remove_dir_all(&beside);
+        let mut app = app_running_sh(root.clone());
+        escape(&mut app, "N:worktree fix/it\n");
+        assert_eq!(app.message, "Not in a git repository");
+
+        for args in [
+            &["init", "-q"][..],
+            &["commit", "-qm", "x", "--allow-empty"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            git.arg("-C").arg(&root);
+            git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            assert!(git.args(args).status().unwrap().success());
+        }
+        feed(&mut app, ":worktree fix/it\n");
+        assert_eq!(
+            (app.message.as_str(), dir_of(&app, 1)),
+            ("", beside.clone())
+        );
+        assert!(git::is_commit(&root, "fix/it"));
+        // Asked for again, or from inside it, it is the same folder.
+        escape(&mut app, "N:worktree fix/it\n");
+        assert_eq!(dir_of(&app, 2), beside);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&beside).unwrap();
     }
 
     #[test]

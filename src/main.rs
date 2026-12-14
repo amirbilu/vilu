@@ -67,10 +67,8 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     if command.is_empty() {
         command.push(Agent::DEFAULT.program().into());
     }
-    // The tabs are saved for the directory the program was started in.
-    let state_file = std::env::current_dir()
-        .ok()
-        .and_then(|dir| state::file(&dir));
+    // The tabs are the ones last open, wherever the program is started.
+    let state_file = state::file();
     let mut saved = state_file.as_deref().and_then(state::load);
     let (mut app, mut term_events) = App::new(terminal.size()?.into(), &command, saved.clone())?;
     // The config is read now, and again whenever it is written.

@@ -23,7 +23,9 @@ the prompt. All in your terminal, with vim's modes and keys.
 ## Why vilu
 
 - **Sessions as tabs.** Real terminals running Claude Code, in any folder.
-  Quit, come back, and every conversation is right where you left it.
+  Quit, come back from anywhere, and every conversation is right where you
+  left it. Sessions in one folder share its diff; `:worktree` gives a session
+  a folder and a branch of its own.
 - **No agent waits unnoticed.** A tab turns yellow and the bell rings when its
   agent stops while you are looking elsewhere.
 - **Live, side-by-side diffs.** Every change since your branch left `main`,
@@ -62,8 +64,8 @@ Needs [Claude Code](https://claude.com/claude-code) and `git`. Builds for Linux
 - `VILU_INSTALL_DIR` installs somewhere other than `~/.local/bin`.
 - `VILU_VERSION=v0.4.2` installs an older release.
 - `VILU_ICONS=0` does without [Nerd Font](https://www.nerdfonts.com) icons.
-- Tabs are saved per directory in `~/.local/state/vilu/`. Delete it and the
-  binary to uninstall.
+- The open tabs are saved in `~/.local/state/vilu/tabs.json`. Delete that
+  folder and the binary to uninstall.
 
 </details>
 
@@ -92,6 +94,7 @@ The mode sits at the end of the tab row: **AGENT** while you type to Claude,
 | `Enter` `-`             | open what's under the cursor; up a folder         |
 | `V` `y` `p`             | pick lines, yank them, put them in the prompt     |
 | `:tabnew [dir]`         | new session, here or in `dir`                     |
+| `:worktree branch`      | new session in a git worktree on `branch`         |
 | `:files` `:changes`     | switch the side window                            |
 | `:changes HEAD~1`       | compare with that commit; `:changes` to go back   |
 | `:commit`               | ask the agent to commit and push                  |

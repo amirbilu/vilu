@@ -1,5 +1,5 @@
-//! The tabs that are reopened the next time the program starts in the same
-//! directory.
+//! The tabs that are reopened the next time the program starts, wherever
+//! that is.
 
 use std::{
     env, fs,
@@ -54,14 +54,13 @@ pub fn launch(command: &[String], session: &Saved) -> Vec<String> {
     }
 }
 
-/// Where the tabs opened from `dir` are saved.
-pub fn file(dir: &Path) -> Option<PathBuf> {
+/// Where the open tabs are saved.
+pub fn file() -> Option<PathBuf> {
     let base = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/state")))?;
-    let name = dir.to_string_lossy().replace('/', "%");
-    Some(base.join("vilu").join(format!("{name}.json")))
+    Some(base.join("vilu/tabs.json"))
 }
 
 pub fn load(file: &Path) -> Option<State> {
