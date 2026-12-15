@@ -1,7 +1,7 @@
-//! The bottom row: a statusline drawn as the tab row is, labels on the
-//! tab row's grey kept apart by blanks, with the mode as a bold block at
-//! the left end as the current tab is; or the `:` command being typed, or a
-//! message, in its place, as with Neovim's `cmdheight=0`.
+//! The statusline under the main window, drawn as the tab row is: labels on
+//! the tab row's grey kept apart by blanks, with the mode as a bold block
+//! at the left end as the current tab is. Under it, across, the command
+//! line: the `:` command being typed, or a message, as in vim.
 
 use std::path::Path;
 
@@ -19,20 +19,20 @@ use crate::{
     tree::icons_enabled,
 };
 
-pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
-    frame.buffer_mut().set_style(area, Style::new().bg(BAR));
+/// The command being typed, with the cursor at its end, or else a message
+/// until the next key.
+pub fn command_line(frame: &mut Frame, area: Rect, view: &View) {
     if let Some(command) = &view.command {
         frame.render_widget(Line::from(command.as_str()), area);
         let x = area.x + command.chars().count() as u16;
         frame.set_cursor_position(Position::new(x.min(area.right().saturating_sub(1)), area.y));
-        return;
-    }
-    // A message has the row to itself until the next key, as the command
-    // line has it in Neovim with `cmdheight=0`.
-    if let Some(message) = &view.message {
+    } else if let Some(message) = &view.message {
         frame.render_widget(Line::from(message.as_str()), area);
-        return;
     }
+}
+
+pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
+    frame.buffer_mut().set_style(area, Style::new().bg(BAR));
     let tab = view
         .tab
         .and_then(|id| app.tabs.iter().find(|tab| tab.id == id));

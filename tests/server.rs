@@ -219,11 +219,12 @@ async fn the_agent_takes_the_size_of_the_window() {
     let agent = "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done";
     let mut server = Server::start(&socket, agent);
     let mut window = attach(&socket, 70, 16).await;
-    // All but the tab row, the statusline and the side column.
-    frames_until(&mut window, "14 38").await;
+    // All but the tab row, the statusline, the command line and the side
+    // column.
+    frames_until(&mut window, "13 38").await;
     let resize = Event::Resize(90, 20);
     send(&mut window, &ToServer::Event(resize)).await.unwrap();
-    frames_until(&mut window, "18 58").await;
+    frames_until(&mut window, "17 58").await;
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());

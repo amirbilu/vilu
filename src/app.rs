@@ -248,30 +248,37 @@ pub struct Areas {
     /// above a row kept for a hint. Empty on a narrow screen.
     pub side: Rect,
     pub list: Rect,
+    /// The statusline, under the main window.
     pub bottom: Rect,
+    /// The command line, the whole width of the last row, as in vim.
+    pub command: Rect,
 }
 
-/// The side column is on the right, one blank column away and the full
-/// height. Left of it the tabs get the top row and the main window the
-/// rest. The bottom row, across, is for commands and messages.
+/// The last row, across, is the command line, for commands and messages.
+/// Above it the side column is on the right, one blank column away. Left of
+/// it the tabs get the top row, the statusline the bottom one, and the main
+/// window the rest.
 pub fn areas(size: Size, side_open: bool) -> Areas {
     let (cols, rows) = (size.cols, size.rows);
-    let upper = rows.saturating_sub(1);
-    // The side column runs the whole height; the main window has the tab
-    // row above it and the statusline below, both as wide as it is.
+    let command = Rect::new(0, rows.saturating_sub(1), cols, rows.min(1));
+    // Above the command line the side column runs the whole height; the
+    // main window has the tab row above it and the statusline below, both
+    // as wide as it is.
+    let above = rows.saturating_sub(1);
+    let upper = above.saturating_sub(1);
     let (left, side) = match side_open && cols >= MIN_WIDTH_FOR_SIDE {
         true => (
             cols - SIDE_WIDTH - 1,
-            Rect::new(cols - SIDE_WIDTH, 0, SIDE_WIDTH, rows),
+            Rect::new(cols - SIDE_WIDTH, 0, SIDE_WIDTH, above),
         ),
         false => (cols, Rect::default()),
     };
     let tabs = Rect::new(0, 0, left, upper.min(1));
     let main = Rect::new(0, tabs.height, left, upper - tabs.height);
-    let bottom = Rect::new(0, upper, left, rows.min(1));
+    let bottom = Rect::new(0, upper, left, above.min(1));
     let list = match side.is_empty() {
         true => Rect::default(),
-        false => Rect::new(side.x + 1, 0, side.width - 2, rows.saturating_sub(1)),
+        false => Rect::new(side.x + 1, 0, side.width - 2, above.saturating_sub(1)),
     };
     Areas {
         tabs,
@@ -279,6 +286,7 @@ pub fn areas(size: Size, side_open: bool) -> Areas {
         side,
         list,
         bottom,
+        command,
     }
 }
 
@@ -1856,20 +1864,21 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_is_split_into_tabs_main_side_and_bottom() {
+    fn the_screen_is_split_into_tabs_main_side_statusline_and_command_line() {
         let split = areas(SIZE, true);
         assert_eq!(split.tabs, Rect::new(0, 0, 68, 1));
-        assert_eq!(split.main, Rect::new(0, 1, 68, 22));
-        assert_eq!(split.side, Rect::new(69, 0, 31, 24));
-        assert_eq!(split.list, Rect::new(70, 0, 29, 23));
-        assert_eq!(split.bottom, Rect::new(0, 23, 68, 1));
-        assert_eq!(agent_size(SIZE, true), Size { cols: 68, rows: 22 });
+        assert_eq!(split.main, Rect::new(0, 1, 68, 21));
+        assert_eq!(split.side, Rect::new(69, 0, 31, 23));
+        assert_eq!(split.list, Rect::new(70, 0, 29, 22));
+        assert_eq!(split.bottom, Rect::new(0, 22, 68, 1));
+        assert_eq!(split.command, Rect::new(0, 23, 100, 1));
+        assert_eq!(agent_size(SIZE, true), Size { cols: 68, rows: 21 });
         // Closed, the main window has the whole width.
         assert_eq!(
             agent_size(SIZE, false),
             Size {
                 cols: 100,
-                rows: 22
+                rows: 21
             }
         );
         // A narrow screen has no side column.

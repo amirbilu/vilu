@@ -19,8 +19,8 @@ use crate::{
 const ACCENT: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
 
 /// What `client` sees: the tabs along the top, the agent of the one it
-/// shows or a file or diff in its place, the side column, and the command
-/// row at the bottom.
+/// shows or a file or diff in its place, the side column, the statusline,
+/// and the command line at the bottom.
 pub fn draw(frame: &mut Frame, app: &App, client: usize) {
     let Some(view) = app.view(client) else {
         return;
@@ -73,6 +73,7 @@ pub fn draw(frame: &mut Frame, app: &App, client: usize) {
         frame.set_cursor_position(cursor);
     }
     command_row::draw(frame, areas.bottom, app, view);
+    command_row::command_line(frame, areas.command, view);
 }
 
 /// The side column: shaded like the tab row and the statusline, a blank
@@ -123,7 +124,7 @@ fn empty(frame: &mut Frame, area: Rect) {
 
     let version = format!("version {}", env!("CARGO_PKG_VERSION"));
     let title = [
-        "VILU - vim-style tabs for coding agents",
+        "VILU2 - a vim-inspired agent multiplexer",
         "",
         &version,
         "agents keep running when you leave",
@@ -187,7 +188,10 @@ mod tests {
         assert_eq!(row(0).trim(), "");
         assert!((1..20).all(|y| row(y).starts_with('~')));
         let text: Vec<String> = (0..20).map(row).collect();
-        assert!(text.iter().any(|row| row.contains("VILU - vim-style tabs")));
+        assert!(
+            text.iter()
+                .any(|row| row.contains("VILU2 - a vim-inspired agent multiplexer"))
+        );
         assert!(
             text.iter()
                 .any(|row| row.contains("type  :tabnew {folder}<Enter>  to start one"))

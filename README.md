@@ -81,7 +81,7 @@ vilu2 ls       # what the server holds, and what each agent is doing
 vilu2 kill     # stop the server, and every agent with it
 ```
 
-The mode sits at the left of the bottom row: **TERMINAL** while keys go to
+The mode sits at the left of the statusline: **TERMINAL** while keys go to
 the program in the tab, **NORMAL** to read, **VISUAL LINE** to pick. Outside
 TERMINAL mode the cursor is a block, as in vim.
 
@@ -201,7 +201,7 @@ Mine = "my-agent --fast"     # add one; always listed
 Keys are written as in vim: `<C-x>`, `<CR>`, `<Esc>`, `<Space>`, `<Tab>`.
 A prompt's or an agent's name starts with a capital letter, as a command of your own does
 in vim. Give keys under `[terminal]` a Ctrl key, as they are taken from what you
-type. A mistake in the file is shown on the bottom row, and the keys stay
+type. A mistake in the file is shown on the command line, and the keys stay
 as they were.
 
 ## How it works
@@ -234,7 +234,7 @@ src/
     window.rs          a buffer in an area of the screen, with a cursor
   ui/                drawing the screen, and nothing else
     tabs.rs            the row of tabs
-    command_row.rs     the statusline, or a `:` command being typed
+    command_row.rs     the statusline, and the command line under it
   session/           one tab
     terminal.rs        the pseudo-terminal its program runs in, and its screen
   server/            the app as a background process, and its clients
