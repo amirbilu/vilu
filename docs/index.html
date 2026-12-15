@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>vilu: a vim-inspired agent multiplexer</title>
-<meta name="description" content="Coding agents in tabs, each with its files and live diffs beside it, any line you pick ready to put in its prompt, and every tab telling you when its agent needs you. In your terminal, with vim's modes and keys.">
+<meta name="description" content="Run Claude Code, Codex and OpenCode side by side, see what each one changed, and point at the lines you want to talk about. One terminal, vim's keys, and agents that keep working when you leave.">
 <meta property="og:title" content="vilu: a vim-inspired agent multiplexer">
-<meta property="og:description" content="Coding agents in tabs, a tab that tells you when its agent needs you, live side-by-side diffs. One Rust binary.">
+<meta property="og:description" content="Coding agents side by side, live diffs of what they change, and a tab that tells you when one needs you. Back after a reboot. One Rust binary.">
 <meta property="og:image" content="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png">
 <meta name="twitter:card" content="summary">
 <link rel="icon" href="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png">
@@ -259,7 +259,7 @@ td:last-child { color: var(--muted); }
 
   <header class="hero" id="top">
     <h1>Every agent, <mark>one terminal</mark>.<span class="caret" aria-hidden="true"></span></h1>
-    <p class="lede"><b>vilu runs your coding agents in tabs</b>, with their files and live diffs beside them, any line you pick ready to put in the prompt, and every tab telling you when its agent needs you. Kept running in a server when you close the window, as tmux keeps your shells.</p>
+    <p class="lede"><b>Run your coding agents side by side</b>, see what each one changed, and point at the lines you want to talk about. They keep working when you leave, and come back after a reboot.</p>
     <div class="get">
       <div class="cmd">
         <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
@@ -276,7 +276,7 @@ td:last-child { color: var(--muted); }
     <h2><span>Point, then ask</span><i>*vilu-point*</i></h2>
     <div class="point">
       <div>
-        <p class="sub">Pick lines in a diff, a file or the terminal, and they land in the agent's prompt as a reference any agent reads: the file and its lines.</p>
+        <p class="sub">Pick lines in a diff, a file or the terminal, and they land in the prompt as the file and its lines. Every agent reads that.</p>
         <ol>
           <li><kbd>V</kbd> starts picking lines</li>
           <li><kbd>j</kbd> <kbd>k</kbd> grow the selection</li>
@@ -299,30 +299,30 @@ td:last-child { color: var(--muted); }
     <div class="why">
       <div>
         <span class="glyph strip" aria-hidden="true"><span>1 api ◐</span><span class="stopped">2 web</span></span>
-        <h3>See who needs you</h3>
-        <p>Real terminals, running Claude Code, Codex, or anything else. A tab turns while its agent works, and turns amber when it waits for you or finishes while you look elsewhere.</p>
+        <h3>Know who needs you</h3>
+        <p>Claude Code, Codex and OpenCode, each in its own interface. A tab turns amber the moment its agent finishes or asks for permission, and <code>:agents</code> shows the rest: running <code>cargo test</code>, editing <code>src/app.rs</code>.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--green)">+ <span style="color:var(--pink)">-</span></span>
-        <h3>Live, side-by-side diffs</h3>
-        <p>Every change since your branch left <code>main</code>, updating while the agent is still typing.</p>
+        <h3>Read the change as it's made</h3>
+        <p>Side-by-side diffs of everything since your branch left <code>main</code>, highlighted, next to the agent writing them. The file it's editing is marked.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--violet)">:detach</span>
-        <h3>Kept running</h3>
-        <p>Leave, and the agents go on in the server. Attach from another terminal and they are there; after a reboot your tabs come back. <code>:worktree fix-parser Claude</code> starts an agent on a branch of its own.</p>
+        <h3>Walk away</h3>
+        <p><code>:detach</code>, and the agents keep working. Reboot, and every tab comes back with its conversation. <code>:worktree fix-parser Claude</code> gives an agent a branch of its own.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--blue)">1 binary</span>
-        <h3>Small on purpose</h3>
-        <p>One Rust binary. No plugins, no config needed.</p>
+        <h3>One binary</h3>
+        <p>Written in Rust. No plugins, nothing to configure.</p>
       </div>
     </div>
   </section>
 
   <section id="keys">
     <h2><span>Six keys for day one</span><i>*vilu-keys*</i></h2>
-    <p class="sub">The rest are in the <a href="https://github.com/amirbilu/vilu#use">README</a>, and every one can be rebound.</p>
+    <p class="sub">The rest are in <kbd>:help</kbd> and the <a href="https://github.com/amirbilu/vilu#use">README</a>, and every one can be rebound.</p>
     <div class="keys">
       <table>
         <tr><td><kbd>:tabnew Claude</kbd></td><td>start an agent in a new tab; <kbd>Tab</kbd> lists them</td></tr>
@@ -339,11 +339,12 @@ td:last-child { color: var(--muted); }
     <h2><span>Install</span><i>*vilu-install*</i></h2>
     <div class="intro">
       <p class="big">vilu - a vim-inspired agent multiplexer</p>
-      <p>for Claude Code, Codex, and any other</p>
+      <p>for Claude Code, Codex and OpenCode</p>
       <p>vilu is open source and freely distributable</p>
       <div class="type">
         <span>type  vilu&lt;Enter&gt;</span><span>to start, in any project</span>
         <span>type  vilu install-hooks claude&lt;Enter&gt;</span><span>to see when Claude Code needs you</span>
+        <span>type  :help&lt;Enter&gt;</span><span>for every key</span>
         <span>type  :detach&lt;Enter&gt;</span><span>to leave; the agents keep running</span>
       </div>
     </div>
