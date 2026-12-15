@@ -403,9 +403,9 @@ impl App {
             left: None,
         };
         self.views.insert(client, view);
-        match self.recent.or(self.tabs.first().map(|tab| tab.id)) {
-            Some(tab) => self.show_tab(client, Some(tab)),
-            None => self.open(client, here, None),
+        // With no tab yet, the start screen, as vim's: `:tabnew` opens one.
+        if let Some(tab) = self.recent.or(self.tabs.first().map(|tab| tab.id)) {
+            self.show_tab(client, Some(tab));
         }
     }
 
@@ -1915,10 +1915,16 @@ mod tests {
     fn app_in(root: &Path) -> App {
         let mut app = app();
         app.attach(0, SIZE);
-        keys(&mut app, 0, &format!("^N:tabnew {}\n", root.display()));
-        let first = app.tabs[0].id;
-        app.close(first);
+        command(&mut app, 0, &format!("tabnew {}", root.display()));
         app
+    }
+
+    /// A client attached, with a tab to type to: the first opens one.
+    fn attach(app: &mut App, client: usize) {
+        app.attach(client, SIZE);
+        if app.tabs.is_empty() {
+            command(app, client, "tabnew");
+        }
     }
 
     /// The side row the cursor is on.
@@ -1954,9 +1960,15 @@ mod tests {
     }
 
     #[test]
-    fn the_first_client_starts_an_agent_and_types_to_it() {
+    fn the_first_client_finds_the_start_screen_and_tabnew_opens_a_tab() {
         let mut app = app();
         app.attach(0, SIZE);
+        assert!(app.tabs.is_empty());
+        assert_eq!(
+            (view(&app, 0).tab, view(&app, 0).mode),
+            (None, Mode::Normal)
+        );
+        command(&mut app, 0, "tabnew");
         assert_eq!(app.tabs.len(), 1);
         assert!(view(&app, 0).typing());
         assert_eq!(
@@ -1968,7 +1980,7 @@ mod tests {
     #[test]
     fn ctrl_w_leads_to_normal_mode_or_the_other_window() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         // Ctrl-w Ctrl-w goes to the other window and back, as in vim.
         keys(&mut app, 0, "^^");
         assert_eq!(
@@ -1994,7 +2006,7 @@ mod tests {
     #[test]
     fn a_config_moves_the_window_key_and_changes_keys() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         let config = "termwinkey = \"<C-a>\"\n[normal]\nj = \"up\"\nk = \"down\"\n\
                       \"<Space>q\" = \":tabnew\"\n\"<C-o>\" = \"\"\n";
         app.set_config(crate::config::with(config));
@@ -2020,7 +2032,7 @@ mod tests {
     #[test]
     fn a_config_names_text_for_the_program_and_a_bad_one_is_said() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         app.set_config(crate::config::with("[prompts]\nReview = \"Review it.\""));
         keys(&mut app, 0, "^N");
         command(&mut app, 0, "Review");
@@ -2041,7 +2053,7 @@ mod tests {
     #[test]
     fn ctrl_w_arrows_move_as_h_and_l() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         keys(&mut app, 0, "^");
         press(&mut app, 0, KeyCode::Right, KeyModifiers::NONE);
         assert_eq!(view(&app, 0).focus, SIDE);
@@ -2053,7 +2065,7 @@ mod tests {
     #[test]
     fn the_command_line_takes_letters_only_and_quits_as_vim_does() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         keys(&mut app, 0, "^N:ta");
         press(&mut app, 0, KeyCode::Char('w'), KeyModifiers::CONTROL);
         press(&mut app, 0, KeyCode::Char('x'), KeyModifiers::ALT);
@@ -2087,7 +2099,7 @@ mod tests {
     #[test]
     fn the_side_column_starts_open_and_ctrl_w_c_closes_it() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         let width = |app: &App| view(app, 0).windows[MAIN].area.width;
         assert_eq!(width(&app), 68);
         keys(&mut app, 0, "^l^c");
@@ -2174,7 +2186,7 @@ mod tests {
     #[test]
     fn the_side_column_shows_the_changes_or_the_files() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         keys(&mut app, 0, "^N");
         command(&mut app, 0, "changes");
         assert_eq!(view(&app, 0).side, Side::Changes);
@@ -2251,7 +2263,7 @@ mod tests {
     #[test]
     fn each_client_looks_at_its_own_tab_and_side() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         keys(&mut app, 0, "^N");
         command(&mut app, 0, "tabnew");
         let [first, second] = [app.tabs[0].id, app.tabs[1].id];
@@ -2303,7 +2315,7 @@ mod tests {
     #[test]
     fn a_bad_command_or_folder_says_so() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         keys(&mut app, 0, "^N");
         command(&mut app, 0, "nope");
         assert_eq!(
@@ -2351,7 +2363,7 @@ mod tests {
     #[test]
     fn normal_mode_reads_the_terminal_from_where_its_screen_is() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         // Typing: the program is live, with no buffer.
         let buffer = |app: &App| {
             let view = view(app, 0);
@@ -2493,7 +2505,7 @@ mod tests {
     #[test]
     fn an_agent_says_what_it_is_doing_and_done_out_of_sight_marks_it() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         keys(&mut app, 0, "^N");
         command(&mut app, 0, "tabnew");
         let [first, second] = [app.tabs[0].id, app.tabs[1].id];
@@ -2524,7 +2536,7 @@ mod tests {
     #[test]
     fn bracket_w_goes_to_the_agent_that_needs_you_and_agents_lists_them() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         keys(&mut app, 0, "^N");
         command(&mut app, 0, "tabnew");
         keys(&mut app, 0, "^N");
@@ -2617,7 +2629,7 @@ mod tests {
     #[test]
     fn tab_completes_an_agent_after_tabnew_as_vim_s_wildmenu() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         app.set_config(crate::config::with(
             "[agents]\nEcho = \"echo\"\nEd = \"ed\"",
         ));
@@ -2680,7 +2692,7 @@ mod tests {
     #[test]
     fn a_tab_whose_agent_exits_closes() {
         let mut app = app();
-        app.attach(0, SIZE);
+        attach(&mut app, 0);
         let id = app.tabs[0].id;
         // What an unknown terminal says is not taken for any tab's.
         assert_eq!(app.on_term_event(id + 7, TermEvent::Exit), Action::Nothing);

@@ -146,9 +146,11 @@ fn empty(frame: &mut Frame, area: Rect) {
         "agents keep running when you leave",
     ];
     let keys = [
-        (":tabnew", "<Enter>", "to start an agent here"),
-        (":tabnew {folder}", "<Enter>", "to start one in a folder"),
-        (":q", "<Enter>", "to leave; the agents keep running"),
+        (":tabnew ", "<Tab>", "to pick an agent to start"),
+        (":tabnew", "<Enter>", "to open a shell here"),
+        (":agents", "<Enter>", "to list them all"),
+        (":detach", "<Enter>", "to leave; the agents keep running"),
+        (":q", "<Enter>", "to quit"),
     ];
     let widest = keys
         .iter()
@@ -210,7 +212,7 @@ mod tests {
         );
         assert!(
             text.iter()
-                .any(|row| row.contains("type  :tabnew {folder}<Enter>  to start one"))
+                .any(|row| row.contains("type  :tabnew <Tab>   to pick an agent"))
         );
     }
 }

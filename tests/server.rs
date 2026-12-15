@@ -107,6 +107,15 @@ async fn attach(socket: &Path, cols: u16, rows: u16) -> UnixStream {
     window
 }
 
+/// A window attached to a server with no tab yet, and the first tab opened
+/// from the start screen.
+async fn first_tab(socket: &Path, cols: u16, rows: u16) -> UnixStream {
+    let mut window = attach(socket, cols, rows).await;
+    type_text(&mut window, ":tabnew").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    window
+}
+
 /// The text in frames, without escape codes or spaces: a blank cell is
 /// skipped over with a cursor move rather than written.
 fn letters(frames: &str) -> String {
@@ -195,8 +204,12 @@ async fn a_window_attaches_and_is_told_when_the_server_stops() {
     let mut server = Server::start(&socket, "echo ready; cat");
     assert!(text(&run(&socket, &["ls"])).contains("0 client(s) attached, 0 tab(s)"));
 
-    // The first client starts an agent.
+    // The first client finds the start screen; `:tabnew` starts an agent.
     let mut window = attach(&socket, 70, 16).await;
+    frames_until(&mut window, "VILU2").await;
+    assert!(text(&run(&socket, &["ls"])).contains("1 client(s) attached, 0 tab(s)"));
+    type_text(&mut window, ":tabnew").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     frames_until(&mut window, "ready").await;
     assert!(text(&run(&socket, &["ls"])).contains("1 client(s) attached, 1 tab(s)"));
 
@@ -218,7 +231,7 @@ async fn the_agent_takes_the_size_of_the_window() {
     // It says its size when it starts, and each time it changes.
     let agent = "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done";
     let mut server = Server::start(&socket, agent);
-    let mut window = attach(&socket, 70, 16).await;
+    let mut window = first_tab(&socket, 70, 16).await;
     // All but the tab row, the blank row, the statusline, the command line
     // and the side column.
     frames_until(&mut window, "12 38").await;
@@ -234,7 +247,7 @@ async fn the_agent_takes_the_size_of_the_window() {
 async fn the_agent_keeps_running_after_its_window_detaches() {
     let socket = socket("detach");
     let mut server = Server::start(&socket, "cat");
-    let mut window = attach(&socket, 70, 16).await;
+    let mut window = first_tab(&socket, 70, 16).await;
     // With Enter, `cat` says it back in one piece: the echo of each key
     // may come in frames of its own, with other text between them.
     type_text(&mut window, "hello").await;
@@ -276,7 +289,7 @@ async fn tabnew_with_an_agent_types_its_command_to_the_new_shell() {
     )
     .unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
-    let mut window = attach(&socket, 70, 16).await;
+    let mut window = first_tab(&socket, 70, 16).await;
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
     press(&mut window, KeyCode::Char('N'), KeyModifiers::SHIFT).await;
     type_text(&mut window, ":tabnew Hello").await;
@@ -294,7 +307,7 @@ async fn tabnew_with_an_agent_types_its_command_to_the_new_shell() {
 async fn q_closes_a_tab_only_when_its_shell_is_at_its_prompt() {
     let socket = socket("quit");
     let mut server = Server::start(&socket, "exec sh -i");
-    let mut window = attach(&socket, 70, 16).await;
+    let mut window = first_tab(&socket, 70, 16).await;
     // The program says it started once it is in front: the quotes keep
     // the line typed from saying so too.
     type_text(&mut window, "sh -c \"echo st''arted; exec sleep 30\"").await;
@@ -323,7 +336,7 @@ async fn q_closes_a_tab_only_when_its_shell_is_at_its_prompt() {
 async fn an_agent_that_exits_closes_its_tab_and_tabnew_starts_another() {
     let socket = socket("exit");
     let mut server = Server::start(&socket, "read line; echo got $line; sleep 0.2");
-    let mut window = attach(&socket, 70, 16).await;
+    let mut window = first_tab(&socket, 70, 16).await;
     type_text(&mut window, "one").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     frames_until(&mut window, "got one").await;
@@ -345,7 +358,7 @@ async fn an_agent_that_exits_closes_its_tab_and_tabnew_starts_another() {
 async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
     let socket = socket("tabs");
     let mut server = Server::start(&socket, "echo $(pwd) is here; cat");
-    let mut window = attach(&socket, 80, 16).await;
+    let mut window = first_tab(&socket, 80, 16).await;
     frames_until(&mut window, "1 vilu2").await;
 
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
@@ -371,7 +384,7 @@ async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
 async fn the_cursor_is_a_block_when_keys_are_ours() {
     let socket = socket("cursor");
     let mut server = Server::start(&socket, "cat");
-    let mut window = attach(&socket, 80, 16).await;
+    let mut window = first_tab(&socket, 80, 16).await;
     bytes_until(&mut window, &["\x1b[0 q"]).await;
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
     type_text(&mut window, "N").await;
@@ -395,7 +408,7 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
             "echo tab $VILU2_TAB; {BINARY} set-state working; read _; printf '\\033]9;4;0\\007'; cat"
         ),
     );
-    let mut window = attach(&socket, 80, 16).await;
+    let mut window = first_tab(&socket, 80, 16).await;
     frames_until(&mut window, "tab 0").await;
     let ls = |socket: &Path| text(&run(socket, &["ls"]));
     let until = |socket: &Path, wanted: bool| {
@@ -484,7 +497,7 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
 async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
     let socket = socket("notify");
     let mut server = Server::start(&socket, "sleep 1; printf '\\033]9;done\\007'; cat");
-    let mut window = attach(&socket, 80, 16).await;
+    let mut window = first_tab(&socket, 80, 16).await;
     frames_until(&mut window, "1 vilu2").await;
     // To a second tab, so the first is out of sight when it notifies.
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
@@ -537,7 +550,7 @@ async fn the_tabs_open_last_time_reopen_and_are_saved_where_they_got_to() {
 async fn a_tab_follows_its_shell_to_another_folder() {
     let socket = socket("follow");
     let mut server = Server::start(&socket, "exec sh");
-    let mut window = attach(&socket, 80, 16).await;
+    let mut window = first_tab(&socket, 80, 16).await;
     frames_until(&mut window, "1 vilu2").await;
     type_text(&mut window, "cd /tmp").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;

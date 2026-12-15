@@ -76,10 +76,14 @@ vilu2 install-hooks codex
 ## Use
 
 ```sh
-vilu2          # attach, starting the server and a tab here if needed
+vilu2          # attach, starting the server if needed
 vilu2 ls       # what the server holds, and what each agent is doing
 vilu2 kill     # stop the server, and every agent with it
 ```
+
+A new server opens on a start screen, as vim does: `:tabnew Claude` starts
+an agent, `:tabnew` a shell. The tabs open when it last stopped come back
+instead.
 
 The mode sits at the left of the statusline: **TERMINAL** while keys go to
 the program in the tab, **NORMAL** to read, **VISUAL LINE** to pick. Outside

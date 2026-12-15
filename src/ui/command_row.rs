@@ -143,6 +143,7 @@ fn hint(view: &View, reading: bool, window: &str) -> Vec<Span<'static>> {
         (false, MAIN) if view.shown.is_some() => {
             &[("V", "pick"), ("p", "put"), ("]c", "next"), ("^O", "back")]
         }
+        (false, MAIN) if view.tab.is_none() => &[(":tabnew", "new tab"), (":q", "quit")],
         (false, MAIN) => &[("i", "type"), ("]w", "who waits"), ("gt gT", "tabs")],
         _ if reading => &[("Enter", "open"), ("^W h", "back"), ("^W c", "close")],
         _ => &[],
