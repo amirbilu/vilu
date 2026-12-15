@@ -50,23 +50,16 @@ impl Changes {
         [format!("{} ", file.status), icon, name.to_string(), folder]
     }
 
-    /// The project and the branch, and the main branch it is compared with
-    /// if that is another.
-    fn heading(&self) -> [String; 2] {
-        let Some(git) = &self.git else {
-            return ["changes".into(), String::new()];
-        };
-        let icon = if icons_enabled() { "\u{e0a0} " } else { "" };
-        let branch = match git.base.as_deref() {
-            Some(base) if base != git.branch => format!("  {icon}{} vs {base}", git.branch),
-            _ => format!("  {icon}{}", git.branch),
-        };
-        [git.project.clone(), branch]
+    /// The project's folder name; the branch is in the statusline.
+    fn heading(&self) -> String {
+        self.git
+            .as_ref()
+            .map_or_else(|| "changes".into(), |git| git.project.clone())
     }
 
     pub fn line_text(&self, row: usize) -> String {
         match (row, self.change(row)) {
-            (0, _) => self.heading().concat(),
+            (0, _) => self.heading(),
             (_, Some(file)) => self.pieces(file).concat(),
             (1, None) if self.git.is_none() => "not a git repository".into(),
             (1, None) => "none".into(),
@@ -78,11 +71,7 @@ impl Changes {
         let bold = Style::new().add_modifier(Modifier::BOLD);
         for (y, row) in (0..area.height).zip(top..self.line_count()) {
             let line = match self.change(row) {
-                None if row == 0 => {
-                    let [project, branch] = self.heading();
-                    let branch = Span::styled(branch, Style::new().fg(INACTIVE_TAB));
-                    Line::from(vec![Span::styled(project, bold), branch])
-                }
+                None if row == 0 => Line::styled(self.heading(), bold),
                 None => Line::styled(self.line_text(row), Style::new().fg(INACTIVE_TAB)),
                 Some(file) => {
                     let color = match file.status {
@@ -149,14 +138,12 @@ mod tests {
         assert_eq!(changes.line_text(1), "none");
         changes.git.as_mut().unwrap().files = vec![change('M', "src/app.rs"), change('?', "notes")];
         assert_eq!(changes.line_count(), 3);
-        assert_eq!(changes.line_text(0), "project  topic vs master");
+        assert_eq!(changes.line_text(0), "project");
         let area = Rect::new(0, 0, 40, 1);
         let mut buf = Buffer::empty(area);
         changes.render(&mut buf, area, 0);
         let drawn: String = (0..40).map(|x| buf[(x, 0)].symbol()).collect();
         assert!(drawn.ends_with(" 2 changes"), "{drawn}");
-        changes.git.as_mut().unwrap().branch = "master".into();
-        assert_eq!(changes.line_text(0), "project  master");
         assert_eq!(changes.line_text(1), "M app.rs  src/");
         assert_eq!(changes.line_text(2), "? notes");
         assert_eq!(changes.change(0), None);

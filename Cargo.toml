@@ -1,27 +1,29 @@
 [package]
 name = "vilu"
-version = "0.6.0"
+description = "A vim-inspired agent multiplexer"
+version = "0.7.0"
 edition = "2024"
-license = "MIT"
 
 [dependencies]
 alacritty_terminal = "0.26.0"
-crossterm = { version = "0.29.0", features = ["event-stream"] }
+crossterm = { version = "0.29", features = ["event-stream", "serde"] }
 devicons = "0.6.13"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 ignore = "0.4.35"
 notify = "9.0.0"
-ratatui = "0.30.2"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+polling = "3.12.0"
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+# Pinned: the backend-writer option is marked unstable and may change.
+ratatui = { version = "=0.30.2", features = ["unstable-backend-writer"] }
+rustix = { version = "1.1.6", features = ["process", "fs", "termios"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
-sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
-tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-util", "io-std", "sync", "time"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
-uuid = { version = "1.29.3", features = ["v4"] }
 
-# The libraries are optimized in development builds too: syntax coloring and
-# the terminal are sluggish otherwise.
+# The libraries are optimized in development builds too: the terminal
+# emulator is sluggish otherwise.
 [profile.dev.package."*"]
 opt-level = 2

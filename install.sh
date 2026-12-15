@@ -4,15 +4,17 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh
 #
-# VILU_VERSION picks a release other than the latest, as in v0.1.0.
+# VILU_VERSION picks a release other than the latest, as in v0.6.0.
 # VILU_INSTALL_DIR picks a directory other than ~/.local/bin.
 
 set -eu
 
 REPO="amirbilu/vilu"
+# The binary, and the start of each archive's name: release.yml's BINARY.
+NAME="vilu"
 
 fail() {
-    echo "vilu: $1" >&2
+    echo "$NAME: $1" >&2
     exit 1
 }
 
@@ -39,7 +41,7 @@ main() {
         *) fail "there is no release for $os $arch yet; build it with cargo instead" ;;
     esac
 
-    archive="vilu-$name.tar.gz"
+    archive="$NAME-$name.tar.gz"
     if [ -n "${VILU_VERSION:-}" ]; then
         url="https://github.com/$REPO/releases/download/$VILU_VERSION"
     else
@@ -49,6 +51,9 @@ main() {
 
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
+    # Some shells, such as dash, run no EXIT trap when a signal ends them, so
+    # a signal exits here instead and the temp dir is still removed.
+    trap 'exit 1' HUP INT TERM
 
     echo "Downloading $archive"
     curl -fsSL "$url/$archive" -o "$tmp/$archive" ||
@@ -69,15 +74,16 @@ main() {
 
     tar -xzf "$tmp/$archive" -C "$tmp"
     mkdir -p "$dir"
-    # Moved into place in one step, so a vilu that is running is not cut short.
-    cp "$tmp/vilu-$name/vilu" "$dir/.vilu.new"
-    chmod 755 "$dir/.vilu.new"
-    mv "$dir/.vilu.new" "$dir/vilu"
+    # Moved into place in one step, so a vilu that is running is not cut
+    # short. A server already running goes on as it was until it is stopped.
+    cp "$tmp/$NAME-$name/$NAME" "$dir/.$NAME.new"
+    chmod 755 "$dir/.$NAME.new"
+    mv "$dir/.$NAME.new" "$dir/$NAME"
 
-    echo "Installed vilu in $dir"
+    echo "Installed $NAME in $dir"
     case ":$PATH:" in
         *":$dir:"*) ;;
-        *) echo "$dir is not on your PATH. Add it, or run $dir/vilu" ;;
+        *) echo "$dir is not on your PATH. Add it, or run $dir/$NAME" ;;
     esac
 }
 

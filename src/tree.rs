@@ -71,7 +71,7 @@ impl Tree {
     /// Read the directories again, keeping what is expanded.
     pub fn rescan(&mut self) {
         self.entries.clear();
-        list(&self.root, 1, &self.expanded, &mut self.entries);
+        list(&self.root, &self.root, 1, &self.expanded, &mut self.entries);
     }
 
     /// The entry on a buffer row. The root's own row has none.
@@ -105,7 +105,7 @@ impl Tree {
 
     pub fn line_text(&self, row: usize) -> String {
         if row == 0 {
-            return shorten(&self.root);
+            return title(&self.root);
         }
         let Some(entry) = self.entry(row) else {
             return String::new();
@@ -161,11 +161,15 @@ impl Tree {
 }
 
 /// Append the contents of `dir`: directories first, then by name, descending
-/// into expanded directories. Skips `.git` and whatever git ignores.
-fn list(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Entry>) {
+/// into expanded directories. Skips `.git` and whatever git ignores; the
+/// global ignore file is matched from `root`, not from where the server runs.
+fn list(root: &Path, dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Entry>) {
     let walk = WalkBuilder::new(dir)
         .max_depth(Some(1))
         .hidden(false)
+        // `.ignore` files are for search tools, not git.
+        .ignore(false)
+        .current_dir(root)
         .filter_entry(|entry| entry.file_name() != ".git")
         .build();
     // Each entry's kind is read once, before sorting: asked for again while
@@ -188,7 +192,7 @@ fn list(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Ent
         let inside = (entry.is_dir && expanded.contains(&entry.path)).then(|| entry.path.clone());
         out.push(entry);
         if let Some(path) = inside {
-            list(&path, depth + 1, expanded, out);
+            list(root, &path, depth + 1, expanded, out);
         }
     }
 }
@@ -202,14 +206,12 @@ pub fn file_icon(path: &Path) -> (char, Color) {
     (icon.icon, color)
 }
 
-/// `path` with the home directory shortened to `~`.
-fn shorten(path: &Path) -> String {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    match path.strip_prefix(&home) {
-        Ok(rest) if !home.is_empty() && rest.as_os_str().is_empty() => "~".to_string(),
-        Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
-        _ => path.display().to_string(),
-    }
+/// The name of the folder at `path` alone, or `/` for the top.
+pub fn title(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -262,7 +264,7 @@ pub mod tests {
     #[test]
     fn rows_are_the_root_then_indented_entries() {
         let tree = sample();
-        assert_eq!(tree.line_text(0), "/srv/project");
+        assert_eq!(tree.line_text(0), "project");
         assert_eq!(rows(&tree), ["src/", "  main.rs", "Cargo.toml"]);
         assert_eq!(tree.line_text(9), "");
     }
@@ -303,6 +305,19 @@ pub mod tests {
 
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(Tree::new("/".into()).go_up(), None);
+    }
+
+    #[test]
+    fn hides_what_git_ignores_but_not_what_search_tools_do() {
+        let root = fixture("tree-ignore");
+        fs::write(root.join(".gitignore"), "a.txt\n").unwrap();
+        fs::write(root.join(".ignore"), "b/\n").unwrap();
+        let tree = Tree::new(root.clone());
+        assert_eq!(
+            rows(&tree),
+            ["b/", "  d/", "  c.txt", ".gitignore", ".hidden", ".ignore"]
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

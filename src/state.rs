@@ -1,84 +1,60 @@
-//! The tabs that are reopened the next time the program starts, wherever
-//! that is.
+//! The tabs saved between runs, reopened on the next start: each one's
+//! folder, and which was shown. One folder a line, after the shown one's
+//! number.
 
 use std::{
     env, fs,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
-
-use crate::agent::Agent;
-
-/// The open sessions, as saved between runs.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct State {
-    /// What each session runs. Tabs saved for another command are not reopened.
-    pub command: Vec<String>,
-    /// Which of `sessions` was showing.
-    pub current: usize,
-    pub sessions: Vec<Saved>,
-}
-
-/// One session tab.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Saved {
-    /// The tab's name: the program's, until it sets a terminal title.
-    pub name: String,
-    /// The directory to start it in.
-    pub dir: PathBuf,
-    /// The agent's id for its conversation, which lets it be resumed.
-    pub id: Option<String>,
+    pub folders: Vec<PathBuf>,
+    /// Which of `folders` was shown.
+    pub shown: usize,
 }
 
-impl Saved {
-    /// A new session of `command` in `dir`.
-    pub fn fresh(command: &[String], dir: PathBuf) -> Saved {
-        let program = command.first().and_then(|program| {
-            let name = Path::new(program).file_name()?;
-            Some(name.to_string_lossy().into_owned())
-        });
-        Saved {
-            name: program.unwrap_or_else(|| "shell".into()),
-            dir,
-            id: Agent::of(command).and_then(|agent| agent.new_id(command)),
-        }
-    }
-}
-
-/// The command line that starts or resumes `session`.
-pub fn launch(command: &[String], session: &Saved) -> Vec<String> {
-    match Agent::of(command) {
-        Some(agent) => agent.launch(command, session.id.as_deref()),
-        None => command.to_vec(),
-    }
-}
-
-/// Where the open tabs are saved.
+/// `$XDG_STATE_HOME/vilu/tabs`, else `~/.local/state/vilu/tabs`.
 pub fn file() -> Option<PathBuf> {
     let base = env::var_os("XDG_STATE_HOME")
+        .filter(|base| !base.is_empty())
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/state")))?;
-    Some(base.join("vilu/tabs.json"))
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))?;
+    Some(base.join("vilu").join("tabs"))
 }
 
-pub fn load(file: &Path) -> Option<State> {
-    serde_json::from_slice(&fs::read(file).ok()?).ok()
+/// What was saved, if anything was.
+pub fn load(file: &Path) -> Option<Saved> {
+    let text = fs::read(file).ok()?;
+    let mut lines = text.split(|&byte| byte == b'\n');
+    let shown = std::str::from_utf8(lines.next()?)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let folders = lines
+        .filter(|line| !line.is_empty())
+        .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+        .collect();
+    Some(Saved { folders, shown })
 }
 
-/// Write `state` to `file`.
-pub fn save(file: &Path, state: &State) {
-    let Ok(text) = serde_json::to_vec_pretty(state) else {
-        return;
-    };
+/// Keep `saved` for the next start. A folder that cannot be kept is no
+/// reason to stop: it is left for next time.
+pub fn save(file: &Path, saved: &Saved) {
+    let mut text = format!("{}\n", saved.shown).into_bytes();
+    for folder in &saved.folders {
+        text.extend_from_slice(folder.as_os_str().as_bytes());
+        text.push(b'\n');
+    }
     if let Some(dir) = file.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    // Written beside the file and moved over it, so a crash can't leave half a file.
-    let partial = file.with_extension("json.tmp");
-    if fs::write(&partial, text).is_ok() {
-        let _ = fs::rename(&partial, file);
+    // Written aside and moved into place, so a crash leaves the old one.
+    let aside = file.with_extension("new");
+    if fs::write(&aside, text).is_ok() {
+        let _ = fs::rename(&aside, file);
     }
 }
 
@@ -86,38 +62,17 @@ pub fn save(file: &Path, state: &State) {
 mod tests {
     use super::*;
 
-    fn words(text: &str) -> Vec<String> {
-        text.split(' ').map(String::from).collect()
-    }
-
     #[test]
-    fn claude_sessions_get_an_id_and_other_programs_do_not() {
-        let claude = Saved::fresh(&words("/usr/bin/claude --model opus"), "/work".into());
-        assert_eq!(claude.name, "claude");
-        assert_eq!(claude.id.as_ref().map(String::len), Some(36));
-        assert_eq!(Saved::fresh(&words("fish"), "/work".into()).id, None);
-        assert_eq!(Saved::fresh(&words("claude -c"), "/".into()).id, None);
-        assert_eq!(
-            Saved::fresh(&words("claude --resume=x"), "/".into()).id,
-            None
-        );
-        assert_eq!(Saved::fresh(&[], "/work".into()).name, "shell");
-    }
-
-    #[test]
-    fn saved_tabs_are_read_back() {
+    fn what_is_saved_is_loaded() {
         let dir = env::temp_dir().join(format!("vilu-state-{}", std::process::id()));
-        let file = dir.join("tabs.json");
-        let state = State {
-            command: words("claude"),
-            current: 1,
-            sessions: vec![
-                Saved::fresh(&words("claude"), "/a".into()),
-                Saved::fresh(&words("claude"), "/b".into()),
-            ],
+        let file = dir.join("vilu/tabs");
+        assert_eq!(load(&file), None);
+        let saved = Saved {
+            folders: vec!["/srv/one".into(), "/srv/with space".into()],
+            shown: 1,
         };
-        save(&file, &state);
-        assert_eq!(load(&file), Some(state));
-        let _ = fs::remove_dir_all(dir);
+        save(&file, &saved);
+        assert_eq!(load(&file), Some(saved));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

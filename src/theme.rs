@@ -19,5 +19,5 @@ pub const REMOVED_LINE: Color = Color::Indexed(52);
 pub const ADDED_LINE: Color = Color::Indexed(22);
 /// Behind the mode's name while lines are being picked.
 pub const VISUAL: Color = Color::Indexed(140);
-/// Behind what is selected in the main window.
+/// Behind what is picked in the main window.
 pub const SELECTION: Color = Color::Indexed(60);

@@ -7,8 +7,9 @@ use std::{
 };
 
 use ignore::WalkBuilder;
-use notify::{ErrorKind, Event, EventKind, RecursiveMode, Watcher, event::ModifyKind};
-use tokio::sync::mpsc::UnboundedSender;
+use notify::{
+    Config, ErrorKind, Event, EventKind, EventKindMask, RecursiveMode, Watcher, event::ModifyKind,
+};
 
 /// More directories than this are not watched: the system's limit on
 /// watches is shared with every other program.
@@ -22,7 +23,6 @@ pub enum Change {
 }
 
 pub struct Watch {
-    root: PathBuf,
     _watcher: notify::RecommendedWatcher,
 }
 
@@ -30,7 +30,8 @@ impl Watch {
     /// Watch `root` and the directories under it that git does not ignore,
     /// with what git itself keeps there. `None` when there are too many, or
     /// the system will not watch them.
-    pub fn new(root: &Path, news: UnboundedSender<Change>) -> Option<Watch> {
+    /// `news` is told of each change, on a thread of the watcher's own.
+    pub fn new(root: &Path, news: impl Fn(Change) + Send + 'static) -> Option<Watch> {
         // macOS watches a directory with all that is under it, and only a
         // few of them at a time; the others watch any number, one by one.
         Watch::start(root, news, cfg!(target_os = "macos"))
@@ -38,34 +39,19 @@ impl Watch {
 
     /// As `new`. With `whole`, the system is asked for everything under
     /// `root`, and what is not in a directory of ours is left out here.
-    fn start(root: &Path, news: UnboundedSender<Change>, whole: bool) -> Option<Watch> {
+    fn start(root: &Path, news: impl Fn(Change) + Send + 'static, whole: bool) -> Option<Watch> {
         let mut directories = directories(root)?;
         // A commit or a change of branch shows in the repository's own files.
         directories.extend(Some(root.join(".git")).filter(|git| git.is_dir()));
         let ours: HashSet<PathBuf> = directories.iter().cloned().collect();
         let report = move |event: notify::Result<Event>| {
-            let Ok(event) = event else {
-                return;
-            };
-            let is_ours = |path: &PathBuf| {
-                ours.contains(path) || path.parent().is_some_and(|dir| ours.contains(dir))
-            };
-            if !event.paths.is_empty() && !event.paths.iter().any(is_ours) {
-                return;
+            if let Some(change) = event.ok().and_then(|event| change(&event, &ours)) {
+                news(change);
             }
-            let named = matches!(
-                event.kind,
-                EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
-            );
-            let change = match event.kind {
-                // Reading a file changes nothing.
-                EventKind::Access(_) => return,
-                _ if named && event.paths.iter().any(|path| path.is_dir()) => Change::Directories,
-                _ => Change::Files,
-            };
-            let _ = news.send(change);
         };
-        let mut watcher = notify::recommended_watcher(report).ok()?;
+        // Reading a file changes nothing, so the system need not tell of it.
+        let config = Config::default().with_event_kinds(EventKindMask::CORE);
+        let mut watcher = notify::RecommendedWatcher::new(report, config).ok()?;
         let mode = match whole {
             true => RecursiveMode::Recursive,
             false => RecursiveMode::NonRecursive,
@@ -82,15 +68,30 @@ impl Watch {
                 _ => {}
             }
         }
-        Some(Watch {
-            root: root.to_path_buf(),
-            _watcher: watcher,
-        })
+        Some(Watch { _watcher: watcher })
     }
+}
 
-    /// Whether changes in `dir` are among those reported.
-    pub fn covers(&self, dir: &Path) -> bool {
-        dir.starts_with(&self.root)
+/// What `event` changes, if it is in a directory of `ours`.
+fn change(event: &Event, ours: &HashSet<PathBuf>) -> Option<Change> {
+    // Events were lost; a new directory may be among them.
+    if event.need_rescan() {
+        return Some(Change::Directories);
+    }
+    let is_ours =
+        |path: &PathBuf| ours.contains(path) || path.parent().is_some_and(|dir| ours.contains(dir));
+    if !event.paths.is_empty() && !event.paths.iter().any(is_ours) {
+        return None;
+    }
+    let named = matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
+    match event.kind {
+        // Reading a file changes nothing.
+        EventKind::Access(_) => None,
+        _ if named && event.paths.iter().any(|path| path.is_dir()) => Some(Change::Directories),
+        _ => Some(Change::Files),
     }
 }
 
@@ -100,6 +101,11 @@ fn directories(root: &Path) -> Option<Vec<PathBuf>> {
     let is_dir = |entry: &ignore::DirEntry| entry.file_type().is_some_and(|kind| kind.is_dir());
     let walk = WalkBuilder::new(root)
         .hidden(false)
+        // `.ignore` files are for search tools, not git.
+        .ignore(false)
+        // The global ignore file is matched from here, not from where the
+        // server runs.
+        .current_dir(root)
         .filter_entry(move |entry| is_dir(entry) && entry.file_name() != ".git")
         .build();
     let mut found = Vec::new();
@@ -151,6 +157,8 @@ mod tests {
         let root = fixture("watch-list");
         fs::write(root.join(".gitignore"), "target/\n").unwrap();
         fs::create_dir_all(root.join("target/debug")).unwrap();
+        // Only search tools read `.ignore`; git still tracks what it names.
+        fs::write(root.join(".ignore"), "b/\n").unwrap();
         let mut found = directories(&root).unwrap();
         found.sort();
         assert_eq!(found, [root.clone(), root.join("b"), root.join("b/d")]);
@@ -182,7 +190,10 @@ mod tests {
         fs::write(root.join("a.txt"), "changed\n").unwrap();
 
         let (changes, mut news) = unbounded_channel();
-        let _watch = Watch::new(&root, changes).unwrap();
+        let _watch = Watch::new(&root, move |change| {
+            let _ = changes.send(change);
+        })
+        .unwrap();
         settle(&mut news);
         let status = crate::git::probe(&root, None).unwrap();
         assert_eq!(status.files.len(), 1);
@@ -200,7 +211,14 @@ mod tests {
         fs::create_dir_all(root.join("target/debug")).unwrap();
         fs::create_dir(root.join(".git/objects")).unwrap();
         let (changes, mut news) = unbounded_channel();
-        let _watch = Watch::start(&root, changes, true).unwrap();
+        let _watch = Watch::start(
+            &root,
+            move |change| {
+                let _ = changes.send(change);
+            },
+            true,
+        )
+        .unwrap();
         settle(&mut news);
 
         // Of `.git`, only what is at its top tells of a commit.
@@ -223,20 +241,37 @@ mod tests {
             fs::create_dir(root.join(format!("dir{n}"))).unwrap();
         }
         let (changes, mut news) = unbounded_channel();
-        let _watch = Watch::new(&root, changes).unwrap();
+        let _watch = Watch::new(&root, move |change| {
+            let _ = changes.send(change);
+        })
+        .unwrap();
         settle(&mut news);
         fs::write(root.join("dir39/new.txt"), "x").unwrap();
         assert!(reported(&mut news).contains(&Change::Files));
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// As when the system's queue of events overflowed.
+    #[test]
+    fn lost_events_rebuild_the_watch() {
+        let ours = HashSet::from([PathBuf::from("/r")]);
+        let lost = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(change(&lost, &ours), Some(Change::Directories));
+        let elsewhere = lost.add_path(PathBuf::from("/elsewhere/x"));
+        assert_eq!(change(&elsewhere, &ours), Some(Change::Directories));
+        let read = Event::new(EventKind::Access(notify::event::AccessKind::Any))
+            .add_path(PathBuf::from("/r/a.txt"));
+        assert_eq!(change(&read, &ours), None);
+    }
+
     #[test]
     fn changes_under_the_root_and_in_git_are_reported() {
         let root = fixture("watch-report");
         let (changes, mut news) = unbounded_channel();
-        let watch = Watch::new(&root, changes).unwrap();
-        assert!(watch.covers(&root.join("b")));
-        assert!(!watch.covers(root.parent().unwrap()));
+        let _watch = Watch::new(&root, move |change| {
+            let _ = changes.send(change);
+        })
+        .unwrap();
 
         fs::write(root.join("b/d/new.txt"), "x").unwrap();
         assert!(reported(&mut news).contains(&Change::Files));

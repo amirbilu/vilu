@@ -1,22 +1,8 @@
 //! A window shows one buffer and holds the cursor and scroll position for it.
 
-use ratatui::{
-    layout::{Constraint, Layout, Margin, Rect},
-    text::Line,
-};
+use ratatui::{layout::Rect, text::Line};
 
-use crate::buffer::Buffer;
-
-/// The width of the column on the right.
-const SIDE_WIDTH: u16 = 31;
-/// Below this screen width, the side column is hidden.
-const MIN_WIDTH_FOR_SIDE: u16 = 60;
-
-/// The windows there are: the large one where sessions and files open, the
-/// column on the right, and the row of tabs across the top.
-pub const MAIN: usize = 0;
-pub const SIDE: usize = 1;
-pub const TOP: usize = 2;
+use super::buffer::Buffer;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Motion {
@@ -43,8 +29,6 @@ pub struct Window {
     pub top: usize,
     /// Where the window's text is on screen. Zero-sized when hidden.
     pub area: Rect,
-    /// The window's whole share of the screen: `area` plus any padding.
-    pub outer: Rect,
     /// Keys go to the terminal in this window, and the view follows its output.
     pub insert: bool,
 }
@@ -148,33 +132,6 @@ fn word(buffer: &Buffer, at: (usize, usize), kind: char) -> (usize, usize) {
     at
 }
 
-/// The side column is on the right, one blank column away. Left of it the
-/// tabs get the top row and the main window the rest.
-pub fn layout(area: Rect, windows: &mut [Window; 3]) {
-    let (left, side) = if area.width >= MIN_WIDTH_FOR_SIDE {
-        let [left, side] = Layout::horizontal([Constraint::Min(0), Constraint::Length(SIDE_WIDTH)])
-            .spacing(1)
-            .areas(area);
-        (left, side)
-    } else {
-        (area, Rect::default())
-    };
-    let tabs_height = 1.min(left.height / 2);
-    let [top, main] =
-        Layout::vertical([Constraint::Length(tabs_height), Constraint::Min(0)]).areas(left);
-
-    for (at, outer) in [(MAIN, main), (SIDE, side), (TOP, top)] {
-        (windows[at].outer, windows[at].area) = (outer, outer);
-    }
-    // The side column keeps a blank cell on the left and right, and its
-    // bottom row for a hint.
-    let inner = side.inner(Margin::new(1, 0));
-    windows[SIDE].area = Rect {
-        height: inner.height.saturating_sub(1),
-        ..inner
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,24 +176,5 @@ mod tests {
         assert_eq!(window.top, 2);
         window.apply(Motion::Row(0), &buffer);
         assert_eq!(window.top, 0);
-    }
-
-    #[test]
-    fn layout_places_the_tabs_the_main_window_and_the_side_column() {
-        let mut windows = [Window::default(); 3];
-        layout(Rect::new(0, 0, 100, 20), &mut windows);
-        assert_eq!(windows[2].area, Rect::new(0, 0, 68, 1));
-        assert_eq!(windows[0].area, Rect::new(0, 1, 68, 19));
-        // The side column runs the full height, beside the tabs too.
-        assert_eq!(windows[1].outer, Rect::new(69, 0, 31, 20));
-        // Its text is inset by one cell on the left and right, above a row
-        // kept for a hint.
-        assert_eq!(windows[1].area, Rect::new(70, 0, 29, 19));
-
-        // A narrow screen drops the side column but keeps the tabs.
-        layout(Rect::new(0, 0, 59, 20), &mut windows);
-        assert_eq!(windows[2].area, Rect::new(0, 0, 59, 1));
-        assert_eq!(windows[0].area, Rect::new(0, 1, 59, 19));
-        assert!(!windows[1].is_visible());
     }
 }

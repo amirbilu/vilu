@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vilu: a vim-inspired workspace for the age of agents</title>
-<meta name="description" content="Claude Code sessions in tabs, the files and live diffs of their changes beside them, and any line you pick ready to put in the prompt. In your terminal, with vim's modes and keys.">
-<meta property="og:title" content="vilu: a vim-inspired workspace for the age of agents">
-<meta property="og:description" content="Claude Code sessions in tabs, live side-by-side diffs, and any line you pick ready to put in the prompt. One Rust binary.">
-<meta property="og:image" content="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/social-preview.png">
-<meta name="twitter:card" content="summary_large_image">
+<title>vilu: a vim-inspired agent multiplexer</title>
+<meta name="description" content="Coding agents in tabs, each with its files and live diffs beside it, any line you pick ready to put in its prompt, and every tab telling you when its agent needs you. In your terminal, with vim's modes and keys.">
+<meta property="og:title" content="vilu: a vim-inspired agent multiplexer">
+<meta property="og:description" content="Coding agents in tabs, a tab that tells you when its agent needs you, live side-by-side diffs. One Rust binary.">
+<meta property="og:image" content="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png">
+<meta name="twitter:card" content="summary">
 <link rel="icon" href="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -258,26 +258,21 @@ td:last-child { color: var(--muted); }
   <ol class="gutter" id="gutter" aria-hidden="true"></ol>
 
   <header class="hero" id="top">
-    <h1>The agent is <mark>the editor</mark> now.<span class="caret" aria-hidden="true"></span></h1>
-    <p class="lede"><b>vilu is everything around it.</b> Claude Code sessions in tabs, live diffs of their changes beside them, and any line you pick ready to put in the prompt.</p>
+    <h1>Every agent, <mark>one terminal</mark>.<span class="caret" aria-hidden="true"></span></h1>
+    <p class="lede"><b>vilu runs your coding agents in tabs</b>, with their files and live diffs beside them, any line you pick ready to put in the prompt, and every tab telling you when its agent needs you. Kept running in a server when you close the window, as tmux keeps your shells.</p>
     <div class="get">
       <div class="cmd">
         <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
         <button type="button" class="copy">Copy</button>
       </div>
     </div>
-    <div class="screen">
-      <img src="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/demo.gif" width="1000" height="563" alt="Two Claude Code sessions in vilu: asking each for a change, reading a diff, picking lines in it and sending them back to the agent, and switching between them">
-      <div class="winbar"><span>demo.gif</span><span>two sessions, real Claude Code</span><span class="spacer"></span><span>47s</span></div>
-    </div>
-
   </header>
 
   <section id="point">
     <h2><span>Point, then ask</span><i>*vilu-point*</i></h2>
     <div class="point">
       <div>
-        <p class="sub">Pick lines in a diff or a file and they land in the prompt as a reference Claude Code reads.</p>
+        <p class="sub">Pick lines in a diff, a file or the terminal, and they land in the agent's prompt as a reference any agent reads: the file and its lines.</p>
         <ol>
           <li><kbd>V</kbd> starts picking lines</li>
           <li><kbd>j</kbd> <kbd>k</kbd> grow the selection</li>
@@ -299,9 +294,9 @@ td:last-child { color: var(--muted); }
     <h2><span>Why vilu</span><i>*vilu-why*</i></h2>
     <div class="why">
       <div>
-        <span class="glyph strip" aria-hidden="true"><span>1 tally</span><span class="stopped">2 quotes</span></span>
-        <h3>Sessions as tabs</h3>
-        <p>Real terminals running Claude Code. A tab turns yellow when its agent stops while you look elsewhere. Quit, and they all come back.</p>
+        <span class="glyph strip" aria-hidden="true"><span>1 api ◐</span><span class="stopped">2 web</span></span>
+        <h3>See who needs you</h3>
+        <p>Real terminals, running Claude Code, Codex, or anything else. A tab turns while its agent works, and turns amber when it waits for you or finishes while you look elsewhere.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--green)">+ <span style="color:var(--pink)">-</span></span>
@@ -309,14 +304,14 @@ td:last-child { color: var(--muted); }
         <p>Every change since your branch left <code>main</code>, updating while the agent is still typing.</p>
       </div>
       <div>
-        <span class="glyph" style="color:var(--violet)">:worktree</span>
-        <h3>A worktree per session</h3>
-        <p><code>:worktree fix-parser</code> starts a session in its own folder and branch, so two agents never mix their changes.</p>
+        <span class="glyph" style="color:var(--violet)">:detach</span>
+        <h3>Kept running</h3>
+        <p>Leave, and the agents go on in the server. Attach from another terminal and they are there; after a reboot your tabs come back. <code>:worktree fix-parser Claude</code> starts an agent on a branch of its own.</p>
       </div>
       <div>
-        <span class="glyph" style="color:var(--blue)">3,700</span>
+        <span class="glyph" style="color:var(--blue)">1 binary</span>
         <h3>Small on purpose</h3>
-        <p>One binary, about 3,700 lines of Rust. No daemon, no tmux, no plugins.</p>
+        <p>One Rust binary. No plugins, no config needed.</p>
       </div>
     </div>
   </section>
@@ -326,12 +321,12 @@ td:last-child { color: var(--muted); }
     <p class="sub">The rest are in the <a href="https://github.com/amirbilu/vilu#use">README</a>, and every one can be rebound.</p>
     <div class="keys">
       <table>
-        <tr><td><kbd>Ctrl-w N</kbd></td><td>stop typing, start reading</td></tr>
-        <tr><td><kbd>i</kbd></td><td>back to typing</td></tr>
+        <tr><td><kbd>:tabnew Claude</kbd></td><td>start an agent in a new tab; <kbd>Tab</kbd> lists them</td></tr>
+        <tr><td><kbd>Ctrl-w N</kbd></td><td>stop typing, start reading; <kbd>i</kbd> to type again</td></tr>
         <tr><td><kbd>Enter</kbd></td><td>open the file or change under the cursor</td></tr>
         <tr><td><kbd>V</kbd> <kbd>y</kbd> <kbd>p</kbd></td><td>pick lines, yank them, put them in the prompt</td></tr>
-        <tr><td><kbd>gt</kbd> <kbd>gT</kbd></td><td>next, previous session</td></tr>
-        <tr><td><kbd>:worktree x</kbd></td><td>new session in a git worktree on branch <code>x</code></td></tr>
+        <tr><td><kbd>]w</kbd></td><td>to the next agent that needs you</td></tr>
+        <tr><td><kbd>:detach</kbd></td><td>leave; the agents keep running</td></tr>
       </table>
     </div>
   </section>
@@ -339,20 +334,20 @@ td:last-child { color: var(--muted); }
   <section id="install" class="install">
     <h2><span>Install</span><i>*vilu-install*</i></h2>
     <div class="intro">
-      <p class="big">vilu - a vim-inspired workspace</p>
-      <p>for the age of agents</p>
+      <p class="big">vilu - a vim-inspired agent multiplexer</p>
+      <p>for Claude Code, Codex, and any other</p>
       <p>vilu is open source and freely distributable</p>
       <div class="type">
         <span>type  vilu&lt;Enter&gt;</span><span>to start, in any project</span>
-        <span>type  :worktree x&lt;Enter&gt;</span><span>for a session on its own branch</span>
-        <span>type  :q&lt;Enter&gt;</span><span>to exit</span>
+        <span>type  vilu install-hooks claude&lt;Enter&gt;</span><span>to see when Claude Code needs you</span>
+        <span>type  :detach&lt;Enter&gt;</span><span>to leave; the agents keep running</span>
       </div>
     </div>
     <div class="cmd">
       <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
       <button type="button" class="copy">Copy</button>
     </div>
-    <p class="fine">Needs <a href="https://claude.com/claude-code">Claude Code</a> and <code>git</code>. Linux and macOS. MIT. <a href="https://github.com/amirbilu/vilu">Source on GitHub</a>.</p>
+    <p class="fine">Needs <code>git</code>, and the agents you run. Linux and macOS. MIT. <a href="https://github.com/amirbilu/vilu">Source on GitHub</a>.</p>
   </section>
 
 </main>
@@ -421,7 +416,7 @@ td:last-child { color: var(--muted); }
       li.classList.toggle("cur", i === cur);
     });
     document.getElementById("ruler").textContent = (cur + 1) + ",1";
-    ref.textContent = "@tally.py#L" + (from + 1) + (to > from ? "-" + (to + 1) : "");
+    ref.textContent = "tally.py:" + (from + 1) + (to > from ? "-" + (to + 1) : "") + " ";
     var visual = anchor !== null && document.activeElement === buffer;
     mode.textContent = visual ? "VISUAL LINE" : "NORMAL";
     mode.classList.toggle("visual", visual);

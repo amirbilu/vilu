@@ -19,6 +19,8 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   TAG: ${{ inputs.tag || github.ref_name }}
+  # The binary, and the start of each archive's name: install.sh's NAME.
+  BINARY: vilu
 
 defaults:
   run:
@@ -75,8 +77,10 @@ jobs:
             name: macos-x86_64
     env:
       TARGET: ${{ matrix.target }}
-      ARCHIVE: vilu-${{ matrix.name }}
     steps:
+      # A job's env cannot read the workflow's, so its name is made here.
+      - name: Name the archive
+        run: echo "ARCHIVE=$BINARY-${{ matrix.name }}" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
@@ -89,7 +93,7 @@ jobs:
         run: cargo build --release --locked --target "$TARGET"
       - name: Check that the binary runs, and on Linux needs no shared libraries
         run: |
-          binary="target/$TARGET/release/vilu"
+          binary="target/$TARGET/release/$BINARY"
           "$binary" --version
           case "$TARGET" in
             *-musl)
@@ -102,7 +106,7 @@ jobs:
       - name: Package
         run: |
           mkdir "$ARCHIVE"
-          cp "target/$TARGET/release/vilu" LICENSE README.md "$ARCHIVE/"
+          cp "target/$TARGET/release/$BINARY" LICENSE README.md "$ARCHIVE/"
           tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
           shasum -a 256 "$ARCHIVE.tar.gz" > "$ARCHIVE.tar.gz.sha256"
       - uses: actions/attest-build-provenance@v4
