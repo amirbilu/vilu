@@ -101,6 +101,12 @@ pub enum News {
     },
     /// Files changed under a tab's folder.
     Files { tab: usize, change: watch::Change },
+    /// A worktree made for a client, and what to run in the tab opened there.
+    Worktree {
+        client: usize,
+        dir: Result<PathBuf, String>,
+        command: Option<String>,
+    },
 }
 
 /// One agent, in a folder, and what has changed in that folder's repository.
@@ -1421,10 +1427,20 @@ impl App {
             // `:worktree branch [Agent]`
             "worktree" => {
                 let (branch, agent) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
-                match (self.agent_named(agent.trim()), git::worktree(&here, branch)) {
-                    (Err(err), _) | (_, Err(err)) => Some(err),
-                    (Ok(command), Ok(dir)) => {
-                        self.open(client, dir, command.as_deref());
+                // The agent is known before git makes anything.
+                match self.agent_named(agent.trim()) {
+                    Err(err) => Some(err),
+                    Ok(command) => {
+                        // A checkout can take a while: off to the side.
+                        let (branch, news) = (branch.to_string(), self.news.clone());
+                        std::thread::spawn(move || {
+                            let dir = git::worktree(&here, &branch);
+                            let _ = news.send(News::Worktree {
+                                client,
+                                dir,
+                                command,
+                            });
+                        });
                         None
                     }
                 }
@@ -1778,6 +1794,17 @@ impl App {
                     view.tree.rescan();
                 }
             }
+            News::Worktree {
+                client,
+                dir,
+                command,
+            } => match dir {
+                Ok(dir) => self.open(client, dir, command.as_deref()),
+                Err(err) => match self.views.get_mut(&client) {
+                    Some(view) => view.message = Some(err),
+                    None => return false,
+                },
+            },
         }
         self.sync_all();
         true
@@ -2386,8 +2413,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&beside);
         std::fs::remove_dir_all(root.join(".git")).unwrap();
         let mut app = app_in(&root);
+        // The worktree is made off to the side and comes back as news.
+        let (news, mut heard) = mpsc::unbounded_channel();
+        app.news = news;
+        let mut worktree = |app: &mut App, line: &str| {
+            command(app, 0, line);
+            app.on_news(heard.blocking_recv().unwrap());
+        };
         keys(&mut app, 0, "^N");
-        command(&mut app, 0, "worktree fix/it");
+        worktree(&mut app, "worktree fix/it");
         assert_eq!(
             view(&app, 0).message.as_deref(),
             Some("Not in a git repository")
@@ -2402,13 +2436,24 @@ mod tests {
             git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
             assert!(git.args(args).status().unwrap().success());
         }
-        command(&mut app, 0, "worktree fix/it");
+        // An agent not known makes nothing.
+        command(&mut app, 0, "worktree fix/it Nobody");
+        assert!(
+            view(&app, 0)
+                .message
+                .as_deref()
+                .unwrap()
+                .starts_with("Not an agent")
+        );
+        assert!(!beside.exists());
+        assert!(!git::is_commit(&root, "fix/it"));
+        worktree(&mut app, "worktree fix/it");
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.tabs[1].cwd, beside);
         assert!(git::is_commit(&root, "fix/it"));
         // Asked for again, it is the same folder.
         keys(&mut app, 0, "^N");
-        command(&mut app, 0, "worktree fix/it");
+        worktree(&mut app, "worktree fix/it");
         assert_eq!(app.tabs[2].cwd, beside);
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&beside).unwrap();

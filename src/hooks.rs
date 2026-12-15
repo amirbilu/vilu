@@ -75,6 +75,8 @@ fn read(file: &Path) -> Result<String> {
 
 /// Written whole or not at all, beside it first; its folder made if new.
 fn write(file: &Path, text: &str) -> Result {
+    // A file kept elsewhere through a link stays there, and the link too.
+    let file = &fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -134,8 +136,9 @@ fn claude(text: &str) -> Result<Option<String>> {
 /// Codex's config with `notify` added, or `None` with it there. One there
 /// already that runs something else is the user's, and stays.
 fn codex(text: &str) -> Result<Option<String>> {
-    let config: toml::Table =
-        toml::from_str(text).map_err(|err| format!("config.toml: {}", err.message()))?;
+    // Its Display says where, with the line and a caret, for a terminal.
+    let config: toml::Table = toml::from_str(text)
+        .map_err(|err| format!("config.toml: {}", err.to_string().trim_end()))?;
     // The program and its arguments, as words.
     let notify = config.get("notify").map(|notify| {
         let words = notify.as_array().into_iter().flatten();
@@ -199,6 +202,19 @@ mod tests {
         let theirs = codex("notify = [\"say\"]\n").unwrap_err().to_string();
         assert!(theirs.contains("running `say` already"));
         assert!(codex("").unwrap().is_some());
-        assert!(codex("[x").is_err());
+        let broken = codex("[x").unwrap_err().to_string();
+        assert!(broken.contains("line 1"));
+    }
+
+    #[test]
+    fn a_linked_file_is_written_where_it_is_kept() {
+        let root = crate::tree::tests::fixture("hooks-link");
+        let (kept, link) = (root.join("kept.json"), root.join("settings.json"));
+        fs::write(&kept, "{}").unwrap();
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+        write(&link, "new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "new");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

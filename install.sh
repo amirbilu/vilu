@@ -51,6 +51,9 @@ main() {
 
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
+    # Some shells, such as dash, run no EXIT trap when a signal ends them, so
+    # a signal exits here instead and the temp dir is still removed.
+    trap 'exit 1' HUP INT TERM
 
     echo "Downloading $archive"
     curl -fsSL "$url/$archive" -o "$tmp/$archive" ||

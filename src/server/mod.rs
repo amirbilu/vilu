@@ -47,11 +47,46 @@ pub enum ToServer {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToClient {
     /// Bytes for the client's terminal: what changed since the last frame.
-    Frame(Vec<u8>),
+    /// Serde takes a `Vec<u8>` as a list unless told otherwise.
+    Frame(#[serde(with = "bytes")] Vec<u8>),
     /// The answer to [`ToServer::List`].
     Text(String),
     /// Leave, and why: the client was detached, or the server stopped.
     Bye(String),
+}
+
+/// A frame's bytes as one block, and not one byte at a time. On the socket
+/// they are the same: their count, then the bytes.
+mod bytes {
+    use std::fmt;
+
+    use serde::{Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        d.deserialize_byte_buf(Bytes)
+    }
+
+    struct Bytes;
+
+    impl de::Visitor<'_> for Bytes {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("bytes")
+        }
+
+        fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Vec<u8>, E> {
+            Ok(v.to_vec())
+        }
+
+        fn visit_byte_buf<E: de::Error>(self, v: Vec<u8>) -> Result<Vec<u8>, E> {
+            Ok(v)
+        }
+    }
 }
 
 /// Larger than any frame of any client, and small enough to refuse garbage.
@@ -157,6 +192,20 @@ mod tests {
         let frame = ToClient::Frame(b"\x1b[Hhello".to_vec());
         assert_eq!(receive(&mut b).await.unwrap(), Some(frame));
         assert_eq!(receive::<ToClient>(&mut b).await.unwrap(), None);
+    }
+
+    #[test]
+    fn a_frame_is_written_as_a_list_of_its_bytes_was() {
+        // As a list, so clients and servers from before still understand it.
+        #[derive(Serialize)]
+        enum Before {
+            Frame(Vec<u8>),
+        }
+        let bytes = b"\x1b[Hhello".to_vec();
+        assert_eq!(
+            encode(&ToClient::Frame(bytes.clone())).unwrap(),
+            encode(&Before::Frame(bytes)).unwrap()
+        );
     }
 
     #[tokio::test]

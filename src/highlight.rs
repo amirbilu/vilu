@@ -6,21 +6,19 @@ use ratatui::{
     buffer::Buffer,
     style::{Color, Style},
 };
-use syntect::{
-    easy::HighlightLines,
-    highlighting::{Theme, ThemeSet},
-    parsing::SyntaxSet,
-};
+use syntect::{easy::HighlightLines, highlighting::Theme, parsing::SyntaxSet};
+use two_face::theme::EmbeddedThemeName;
 
 /// A line as pieces of text, each in one color.
 pub type Colored = Vec<(Color, String)>;
 
 // The syntaxes that `bat` ships: the usual set and more, TypeScript and TOML among them.
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-static THEME: LazyLock<Option<Theme>> = LazyLock::new(|| {
-    ThemeSet::load_defaults()
-        .themes
-        .remove("base16-eighties.dark")
+// Only this one theme is read out of the set, and it is always there.
+static THEME: LazyLock<Theme> = LazyLock::new(|| {
+    two_face::theme::extra()
+        .get(EmbeddedThemeName::Base16EightiesDark)
+        .clone()
 });
 
 /// Color the lines of the file at `path`, taken together as one text. `None`
@@ -34,11 +32,13 @@ pub fn highlight(path: &str, lines: &[&str]) -> Option<Vec<Colored>> {
         other => other,
     });
     let name = path.file_name().and_then(|name| name.to_str());
-    // Some files are known by their whole name, such as a Makefile.
+    // Some files are known by their whole name, such as a Makefile, and
+    // scripts with no extension by their first line, such as `#!/bin/sh`.
     let syntax = extension
         .and_then(|extension| SYNTAXES.find_syntax_by_extension(extension))
-        .or_else(|| SYNTAXES.find_syntax_by_extension(name?))?;
-    let mut highlighter = HighlightLines::new(syntax, THEME.as_ref()?);
+        .or_else(|| SYNTAXES.find_syntax_by_extension(name?))
+        .or_else(|| SYNTAXES.find_syntax_by_first_line(lines.first()?))?;
+    let mut highlighter = HighlightLines::new(syntax, &THEME);
     let mut colored = Vec::with_capacity(lines.len());
     for line in lines {
         let line = format!("{line}\n");
@@ -91,6 +91,7 @@ mod tests {
         assert_ne!(color(&lines[1], "// done"), color(&lines[0], "main"));
         assert!(highlight("App.jsx", &["const a = 1;"]).is_some());
         assert!(highlight("Cargo.toml", &["[package]"]).is_some());
+        assert!(highlight("bin/run", &["#!/bin/sh", "echo hi"]).is_some());
         assert_eq!(highlight("notes.unknown-kind", &["text"]), None);
     }
 }

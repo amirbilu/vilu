@@ -318,7 +318,7 @@ impl Terminal {
         let text: String = (0..grid.columns())
             .map(|col| &line[Column(col)])
             .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
-            .map(|cell| cell.c)
+            .map(|cell| blank_tab(cell.c))
             .collect();
         text.trim_end().to_string()
     }
@@ -349,6 +349,12 @@ fn line_at(grid: &Grid<Cell>, row: usize) -> Option<Line> {
     (line < grid.screen_lines() as i32).then_some(Line(line))
 }
 
+/// A cell's character, with a tab as a space: the grid keeps a tab in the
+/// cell it started from, but written out it would move the real cursor.
+fn blank_tab(c: char) -> char {
+    if c == '\t' { ' ' } else { c }
+}
+
 /// Copy the grid's lines from `first` on, cell by cell, into `area`; the
 /// columns and rows that fit.
 fn paint(grid: &Grid<Cell>, buf: &mut Buffer, area: Rect, first: i32) -> (usize, usize) {
@@ -364,7 +370,7 @@ fn paint(grid: &Grid<Cell>, buf: &mut Buffer, area: Rect, first: i32) -> (usize,
                 continue;
             }
             symbol.clear();
-            symbol.push(cell.c);
+            symbol.push(blank_tab(cell.c));
             symbol.extend(cell.zerowidth().into_iter().flatten());
             buf[(area.x + col as u16, area.y + row as u16)]
                 .set_symbol(&symbol)
@@ -751,6 +757,18 @@ mod tests {
         assert_eq!(terminal.draw(&mut buf, area), None);
         assert_eq!(buf[(2, 0)].symbol(), "c");
         assert_eq!(buf[(0, 1)].symbol(), "s");
+    }
+
+    #[test]
+    fn a_tab_is_drawn_and_read_as_blanks() {
+        let size = Size { cols: 12, rows: 1 };
+        let terminal = Terminal::showing(size, "a\tb");
+        let area = Rect::new(0, 0, 12, 1);
+        let mut buf = Buffer::empty(area);
+        terminal.draw(&mut buf, area);
+        assert_eq!(buf[(1, 0)].symbol(), " ");
+        assert_eq!(buf[(8, 0)].symbol(), "b");
+        assert_eq!(terminal.line_text(0), "a       b");
     }
 
     fn enc(code: KeyCode, mods: KeyModifiers) -> Vec<u8> {

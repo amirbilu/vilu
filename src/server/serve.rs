@@ -4,6 +4,7 @@
 use std::{collections::HashMap, fs, io, path::Path, time::Duration};
 
 use crossterm::{
+    cursor::SetCursorStyle,
     event::Event,
     terminal::{Clear, ClearType},
 };
@@ -324,8 +325,13 @@ fn draw(app: &App, clients: &mut HashMap<usize, Client>) {
         }
         let block = app.view(id).is_some_and(|view| !view.typing());
         if display.block != Some(block) {
-            let shape = if block { "\x1b[2 q" } else { "\x1b[0 q" };
-            bytes.extend_from_slice(shape.as_bytes());
+            let shape = if block {
+                SetCursorStyle::SteadyBlock
+            } else {
+                SetCursorStyle::DefaultUserShape
+            };
+            // Writing to a Vec cannot fail.
+            let _ = crossterm::queue!(bytes, shape);
         }
         // A frame not queued is drawn again: what it changed is still to
         // reach the client.

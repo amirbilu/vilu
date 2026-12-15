@@ -120,8 +120,15 @@ impl Config {
     /// Lay what is written in `text` over this config.
     fn add(&mut self, text: &str) -> Result<(), String> {
         let written: Written = toml::from_str(text).map_err(|err| {
-            let message = err.message().to_string();
-            message.lines().next().unwrap_or_default().to_string()
+            let message = err.message().lines().next().unwrap_or_default();
+            // The span is where in `text` it went wrong; say which line.
+            let line = err
+                .span()
+                .map(|span| text[..span.start].matches('\n').count() + 1);
+            match line {
+                Some(line) => format!("line {line}: {message}"),
+                None => message.to_string(),
+            }
         })?;
         for (map, written) in [
             (&mut self.normal, written.normal),
@@ -364,6 +371,7 @@ mod tests {
             "prompt review: a name starts with a capital letter"
         );
         assert!(with("[normal").is_err());
+        assert!(wrong("\n[nromal]\n").starts_with("line 2: "));
         assert!(with("").is_ok());
     }
 }
