@@ -2620,7 +2620,7 @@ mod tests {
             .position(|row| row == "start one: :tabnew <name>");
         assert!(heading.is_some_and(|heading| heading < at));
         assert!(!rows.iter().any(|row| row.ends_with(" codex")));
-        keys(&mut app, 0, &format!("{at}G\n"));
+        keys(&mut app, 0, &format!("{}G\n", at + 1));
         assert_eq!(app.tabs.len(), 3);
         assert_eq!(shown(&app, 0), Some(app.tabs[2].id));
         std::fs::remove_dir_all(&root).unwrap();
