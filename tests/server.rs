@@ -292,3 +292,29 @@ async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
 }
+
+#[tokio::test]
+async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
+    let socket = socket("notify");
+    let mut server = Server::start(&socket, "sleep 1; printf '\\033]9;done\\007'; cat");
+    let mut window = attach(&socket, 80, 16).await;
+    frames_until(&mut window, "1 vilu2").await;
+    // To a second tab, so the first is out of sight when it notifies.
+    press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
+    type_text(&mut window, "N:tabnew").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+
+    // The first tab filled in amber, and a bell for the client's terminal.
+    let mut seen = String::new();
+    while !(seen.contains("48;5;179m 1 ") && seen.contains('\x07')) {
+        let message = tokio::time::timeout(Duration::from_secs(5), receive(&mut window)).await;
+        let Ok(Ok(Some(ToClient::Frame(bytes)))) = message else {
+            panic!("no amber tab and bell, having seen {seen:?}");
+        };
+        seen.push_str(&String::from_utf8_lossy(&bytes));
+    }
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}

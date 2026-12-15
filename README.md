@@ -7,9 +7,10 @@ window closes.
 So far: agents in tabs, kept running by the server, with the files or the
 git changes in a column on the right; a file or a side-by-side diff opens in
 place of the agent. Each terminal attached to it looks at its own tab.
-A tab whose program rings the bell while you look elsewhere turns amber
-until you look at it; in Claude Code, `/config` → Notifications → Terminal
-Bell makes it ring when it stops for you.
+A tab whose program rings the bell, or sends a notification (OSC 9, 777
+or 99), while you look elsewhere turns amber until you look at it, and
+the bell goes on to your own terminal too. Claude Code does either when it
+stops for you: `/config` → Notifications.
 The bottom row is a statusline drawn like the tab row: AGENT at its left
 end means keys go to the program in the tab.
 

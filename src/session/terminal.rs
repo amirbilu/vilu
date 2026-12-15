@@ -4,7 +4,13 @@
 //! memory runs them on a grid of its own, and drawing copies that grid into
 //! an area of a window.
 
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Read},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use alacritty_terminal::{
     Term,
@@ -103,7 +109,7 @@ impl Terminal {
             ]),
             ..tty::Options::default()
         };
-        let pty = tty::new(&options, size.window(), 0)?;
+        let pty = Heard::new(tty::new(&options, size.window(), 0)?, proxy.clone())?;
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
             &size,
@@ -286,6 +292,150 @@ fn paint(grid: &Grid<Cell>, buf: &mut Buffer, area: Rect, first: i32) -> (usize,
         }
     }
     (cols, rows)
+}
+
+/// A program's pty, with an ear on what it prints: the notifications that
+/// terminals show (OSC 9, 777 and 99), which the parser drops, are heard
+/// here and told as the bell, which is what they ask for: attention.
+struct Heard {
+    pty: tty::Pty,
+    reader: Listening,
+}
+
+struct Listening {
+    file: File,
+    osc: Osc,
+    proxy: Proxy,
+}
+
+impl Heard {
+    fn new(pty: tty::Pty, proxy: Proxy) -> io::Result<Heard> {
+        let file = pty.file().try_clone()?;
+        let reader = Listening {
+            file,
+            osc: Osc::default(),
+            proxy,
+        };
+        Ok(Heard { pty, reader })
+    }
+}
+
+impl Read for Listening {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buf)?;
+        for &byte in &buf[..read] {
+            if self.osc.feed(byte) {
+                self.proxy.send_event(Event::Bell);
+            }
+        }
+        Ok(read)
+    }
+}
+
+impl tty::EventedReadWrite for Heard {
+    type Reader = Listening;
+    type Writer = File;
+
+    unsafe fn register(
+        &mut self,
+        poller: &Arc<polling::Poller>,
+        event: polling::Event,
+        mode: polling::PollMode,
+    ) -> io::Result<()> {
+        // SAFETY: the pty registered is this one's own, and lives as long.
+        unsafe { self.pty.register(poller, event, mode) }
+    }
+
+    fn reregister(
+        &mut self,
+        poller: &Arc<polling::Poller>,
+        event: polling::Event,
+        mode: polling::PollMode,
+    ) -> io::Result<()> {
+        self.pty.reregister(poller, event, mode)
+    }
+
+    fn deregister(&mut self, poller: &Arc<polling::Poller>) -> io::Result<()> {
+        self.pty.deregister(poller)
+    }
+
+    fn reader(&mut self) -> &mut Listening {
+        &mut self.reader
+    }
+
+    fn writer(&mut self) -> &mut File {
+        self.pty.writer()
+    }
+}
+
+impl tty::EventedPty for Heard {
+    fn next_child_event(&mut self) -> Option<tty::ChildEvent> {
+        self.pty.next_child_event()
+    }
+}
+
+impl alacritty_terminal::event::OnResize for Heard {
+    fn on_resize(&mut self, size: WindowSize) {
+        self.pty.on_resize(size);
+    }
+}
+
+/// Where in an operating system command (`ESC ] ... BEL` or `ESC ] ... ESC \`)
+/// the output is, with the start of what it says.
+#[derive(Default)]
+struct Osc {
+    state: OscState,
+    said: Vec<u8>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum OscState {
+    #[default]
+    Ground,
+    Escape,
+    Body,
+    BodyEscape,
+}
+
+impl Osc {
+    /// Take the next byte; whether it ended a notification.
+    fn feed(&mut self, byte: u8) -> bool {
+        use OscState::*;
+        let (state, ended) = match (self.state, byte) {
+            (Body, 0x07) => (Ground, true),
+            (Body, 0x1b) => (BodyEscape, false),
+            (Body, _) => {
+                // Its start is all that tells what it is.
+                if self.said.len() < 16 {
+                    self.said.push(byte);
+                }
+                (Body, false)
+            }
+            (BodyEscape, b'\\') => (Ground, true),
+            (Escape | BodyEscape, b']') => {
+                self.said.clear();
+                (Body, false)
+            }
+            (_, 0x1b) => (Escape, false),
+            _ => (Ground, false),
+        };
+        self.state = state;
+        ended && notifies(&self.said)
+    }
+}
+
+/// Whether an OSC saying `said` asks to notify: 9 (iTerm2), 777 (rxvt,
+/// Ghostty) or 99 (kitty). Not ConEmu's commands under 9, such as `9;4`, a
+/// progress bar, whose first part is a number.
+fn notifies(said: &[u8]) -> bool {
+    let command = |after: &[u8]| {
+        let number = after.iter().take_while(|b| b.is_ascii_digit()).count();
+        number > 0 && matches!(after.get(number), Some(b';') | None)
+    };
+    match said {
+        [b'9', b';', rest @ ..] => !command(rest),
+        _ => said.starts_with(b"777;notify;") || said.starts_with(b"99;"),
+    }
 }
 
 impl Drop for Terminal {
@@ -471,6 +621,23 @@ mod tests {
         terminal.render(&mut buf, area, 0);
         let row = |y| (0..3).map(|x| buf[(x, y)].symbol()).collect::<String>();
         assert_eq!([row(0), row(1), row(2)], ["one", "two", "thr"]);
+    }
+
+    #[test]
+    fn notifications_are_heard_in_the_output() {
+        let heard = |output: &[u8]| {
+            let mut osc = Osc::default();
+            output.iter().filter(|&&byte| osc.feed(byte)).count()
+        };
+        assert_eq!(heard(b"\x1b]9;Claude is waiting\x07"), 1);
+        assert_eq!(heard(b"x\x1b]777;notify;Done;ok\x1b\\y"), 1);
+        assert_eq!(heard(b"\x1b]99;i=1:d=0;Hi\x1b\\"), 1);
+        // A title, a progress bar, a folder: no.
+        assert_eq!(
+            heard(b"\x1b]0;title\x07\x1b]9;4;1;50\x07\x1b]9;9;/tmp\x07"),
+            0
+        );
+        assert_eq!(heard(b"\x1b]9;1 file left\x07"), 1);
     }
 
     #[test]

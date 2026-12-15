@@ -54,6 +54,10 @@ struct Display {
     terminal: Terminal<CrosstermBackend<Vec<u8>>>,
     /// Something changed since its last frame.
     stale: bool,
+    /// A program rang the bell, which goes to the client's own terminal
+    /// with the next frame, as tmux passes it on: that terminal can say so
+    /// while you are in another window.
+    bell: bool,
 }
 
 async fn serve() -> Result {
@@ -123,6 +127,11 @@ async fn serve() -> Result {
                 }
             }
             Some((terminal, event)) = saying.recv() => {
+                if matches!(event, alacritty_terminal::event::Event::Bell) {
+                    for display in clients.values_mut().filter_map(|c| c.display.as_mut()) {
+                        display.bell = true;
+                    }
+                }
                 if app.on_term_event(terminal, event) == Action::Redraw {
                     mark_stale(&mut clients);
                 }
@@ -259,6 +268,7 @@ impl Display {
         Ok(Display {
             terminal,
             stale: true,
+            bell: false,
         })
     }
 }
@@ -288,7 +298,10 @@ fn draw(app: &App, clients: &mut HashMap<usize, Client>) {
         {
             continue;
         }
-        let bytes = std::mem::take(display.terminal.backend_mut().writer_mut());
+        let mut bytes = std::mem::take(display.terminal.backend_mut().writer_mut());
+        if std::mem::take(&mut display.bell) {
+            bytes.push(0x07);
+        }
         // A frame not queued is drawn again: what it changed is still to
         // reach the client.
         display.stale = !bytes.is_empty() && !tell(&client.out, &ToClient::Frame(bytes));

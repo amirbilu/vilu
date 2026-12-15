@@ -2137,6 +2137,7 @@ dependencies = [
  "futures-util",
  "ignore",
  "notify",
+ "polling",
  "postcard",
  "ratatui",
  "rustix",
