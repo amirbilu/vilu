@@ -309,9 +309,9 @@ td:last-child { color: var(--muted); }
         <p>Leave, and the agents go on in the server. Attach from another terminal and they are there; after a reboot your tabs come back. <code>:worktree fix-parser Claude</code> starts an agent on a branch of its own.</p>
       </div>
       <div>
-        <span class="glyph" style="color:var(--blue)">3,800</span>
+        <span class="glyph" style="color:var(--blue)">5,000</span>
         <h3>Small on purpose</h3>
-        <p>One binary, about 3,800 lines of Rust. No plugins, no config needed.</p>
+        <p>One binary, about 5,000 lines of Rust. No plugins, no config needed.</p>
       </div>
     </div>
   </section>
@@ -321,11 +321,11 @@ td:last-child { color: var(--muted); }
     <p class="sub">The rest are in the <a href="https://github.com/amirbilu/vilu2#use">README</a>, and every one can be rebound.</p>
     <div class="keys">
       <table>
-        <tr><td><kbd>Ctrl-w N</kbd></td><td>stop typing, start reading</td></tr>
-        <tr><td><kbd>i</kbd></td><td>back to typing</td></tr>
+        <tr><td><kbd>:tabnew Claude</kbd></td><td>start an agent in a new tab; <kbd>Tab</kbd> lists them</td></tr>
+        <tr><td><kbd>Ctrl-w N</kbd></td><td>stop typing, start reading; <kbd>i</kbd> to type again</td></tr>
         <tr><td><kbd>Enter</kbd></td><td>open the file or change under the cursor</td></tr>
         <tr><td><kbd>V</kbd> <kbd>y</kbd> <kbd>p</kbd></td><td>pick lines, yank them, put them in the prompt</td></tr>
-        <tr><td><kbd>gt</kbd> <kbd>gT</kbd></td><td>next, previous tab</td></tr>
+        <tr><td><kbd>]w</kbd></td><td>to the next agent that needs you</td></tr>
         <tr><td><kbd>:detach</kbd></td><td>leave; the agents keep running</td></tr>
       </table>
     </div>
