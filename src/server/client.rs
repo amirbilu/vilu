@@ -57,7 +57,7 @@ pub fn attach() -> Result {
                         stdout.flush().await?;
                     }
                     Some(ToClient::Bye(reason)) => break Ok(reason),
-                    Some(ToClient::Text(_)) => {}
+                    Some(ToClient::Text(_) | ToClient::Error(_)) => {}
                     None => break Ok("the server went away".to_string()),
                 },
             }
@@ -81,6 +81,64 @@ pub fn list() -> Result {
                 println!("{text}");
                 Ok(())
             }
+            _ => Err("the server did not answer".into()),
+        }
+    })
+}
+
+/// `vilu tab send|wait|list`: the tabs, from outside them, as a script or
+/// another tab's agent would.
+pub fn tab(args: &[String]) -> Result {
+    match (args.first().map(String::as_str), args.get(1)) {
+        (Some("list"), _) => list(),
+        (Some("send"), Some(tab)) => {
+            let text = match &args[2..] {
+                [] => piped().ok_or("nothing to send: give it, or pipe it in")?,
+                words => words.join(" "),
+            };
+            let text = text.trim_end().to_string();
+            ask(ToServer::TabSend {
+                tab: tab.clone(),
+                text,
+            })
+            .map(|_| ())
+        }
+        (Some("wait"), Some(tab)) => wait(tab),
+        _ => Err("tab list, tab send <tab> <text>, or tab wait <tab>".into()),
+    }
+}
+
+/// Until tab `tab`'s agent is no longer at work, then what it said. Waiting
+/// for you, it ends with 2, so that a script can tell.
+fn wait(tab: &str) -> Result {
+    loop {
+        let answer = ask(ToServer::TabState {
+            tab: tab.to_string(),
+        })?;
+        let (state, said) = answer.split_once('\t').unwrap_or((&answer, ""));
+        match state {
+            "working" => std::thread::sleep(Duration::from_millis(300)),
+            state => {
+                if !said.is_empty() {
+                    println!("{said}");
+                }
+                if state == "waiting" {
+                    std::process::exit(2);
+                }
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Send the server `message`, and what it answers.
+fn ask(message: ToServer) -> Result<String> {
+    runtime()?.block_on(async {
+        let mut stream = connect().await.map_err(|_| "no server running")?;
+        super::send(&mut stream, &message).await?;
+        match super::receive(&mut stream).await? {
+            Some(ToClient::Text(text)) => Ok(text),
+            Some(ToClient::Error(err)) => Err(err.into()),
             _ => Err("the server did not answer".into()),
         }
     })

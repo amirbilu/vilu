@@ -153,6 +153,9 @@ pub struct Tab {
     /// The folder its agent says it works in, which the tab follows while
     /// the agent runs: a worktree, say, where the shell is not.
     agent_cwd: Option<PathBuf>,
+    /// Its agent's hooks have spoken: what it says it is doing can be
+    /// waited on.
+    hooked: bool,
 }
 
 /// What an agent says it is doing, with `vilu set-state` from its hooks.
@@ -582,6 +585,7 @@ impl App {
             session: None,
             resuming: false,
             agent_cwd: None,
+            hooked: false,
         });
         Ok(id)
     }
@@ -1578,6 +1582,7 @@ impl App {
             return Action::Nothing;
         };
         tab.rang |= state != State::Working && !seen;
+        tab.hooked = true;
         let now = (state != State::Done).then_some(state);
         if tab.state != now || tab.since.is_none() {
             tab.since = Some(Instant::now());
@@ -1599,6 +1604,7 @@ impl App {
     pub fn set_session(&mut self, id: usize, session: Session) -> Action {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.session = Some(session);
+            tab.hooked = true;
         }
         Action::Nothing
     }
@@ -1925,6 +1931,63 @@ impl App {
     }
 
     /// One line for `vilu ls`.
+    /// The tab `name` names: its number, counted from 1, or its folder's
+    /// name, if one tab has it.
+    fn tab_named(&self, name: &str) -> Result<usize, String> {
+        if let Ok(number) = name.parse::<usize>() {
+            return number
+                .checked_sub(1)
+                .and_then(|at| self.tabs.get(at))
+                .map(|tab| tab.id)
+                .ok_or_else(|| format!("no tab {name}"));
+        }
+        let mut named = self.tabs.iter().filter(|tab| tab.name == name);
+        match (named.next(), named.next()) {
+            (Some(tab), None) => Ok(tab.id),
+            (Some(_), Some(_)) => Err(format!("more than one tab is {name}; give its number")),
+            (None, _) => Err(format!("no tab {name}")),
+        }
+    }
+
+    /// `vilu tab send`: type `text` to tab `name`'s program and press Enter,
+    /// as a prompt of the config's is. Not while its agent is at work: the
+    /// text would land in the middle of it. Its agent is at work from now,
+    /// so that waiting for it waits for this.
+    pub fn send_to(&mut self, name: &str, text: &str) -> Result<String, String> {
+        let id = self.tab_named(name)?;
+        let tab = self.tab(id).ok_or("no such tab")?;
+        if tab.state == Some(State::Working) {
+            return Err(format!("tab {name} is working; vilu tab wait {name} first"));
+        }
+        tab.terminal.paste(text);
+        tab.terminal.key(KeyEvent::from(KeyCode::Enter));
+        if tab.hooked {
+            self.set_state(id, State::Working, None);
+        }
+        Ok(String::new())
+    }
+
+    /// `vilu tab wait`: what tab `name`'s agent is doing, then a tab, then
+    /// what it said. Only an agent whose hooks speak can be waited on.
+    pub fn tab_state(&self, name: &str) -> Result<String, String> {
+        let tab = self.tab(self.tab_named(name)?).ok_or("no such tab")?;
+        if !tab.hooked {
+            return Err(format!(
+                "tab {name}'s agent has not said what it is doing; \
+                 vilu install-hooks claude, or codex"
+            ));
+        }
+        let state = match tab.state {
+            Some(State::Working) => "working",
+            Some(State::Waiting) => "waiting",
+            Some(State::Done) | None => "done",
+        };
+        Ok(format!(
+            "{state}\t{}",
+            tab.said.as_deref().unwrap_or_default()
+        ))
+    }
+
     pub fn summary(&self) -> String {
         let pid = std::process::id();
         let up = self.started.elapsed().as_secs();
@@ -2782,6 +2845,29 @@ mod tests {
         // A folder that is not there is not followed.
         app.set_doing(id, Some(root.join("gone")), None);
         assert_eq!(app.tabs[0].cwd, root.join("b"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_tab_is_sent_to_and_waited_on_by_number_or_folder() {
+        let root = fixture("app-send");
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, &format!("tabnew {}", root.join("b").display()));
+        let (first, second) = (app.tabs[0].id, app.tabs[1].id);
+        assert_eq!(app.tab_named("2"), Ok(second));
+        assert_eq!(app.tab_named("b"), Ok(second));
+        assert!(app.tab_named("3").is_err() && app.tab_named("nope").is_err());
+        // An agent that has not said what it does cannot be waited on.
+        assert!(app.tab_state("1").unwrap_err().contains("install-hooks"));
+        app.set_state(first, State::Done, Some("All good".into()));
+        assert_eq!(app.tab_state("1").unwrap(), "done\tAll good");
+        // Sent to, it is at work at once; at work, it is not sent to again.
+        assert!(app.send_to("1", "review it").is_ok());
+        assert!(app.tab_state("1").unwrap().starts_with("working"));
+        assert!(app.send_to("1", "and this").unwrap_err().contains("wait"));
+        app.set_state(first, State::Waiting, Some("Allow Bash?".into()));
+        assert_eq!(app.tab_state("1").unwrap(), "waiting\tAllow Bash?");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

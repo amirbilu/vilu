@@ -46,6 +46,10 @@ FROM A SHELL
   vilu           attach, starting the server
   vilu ls        the tabs, and what each agent is doing
   vilu kill      stop the server and every agent
+  vilu tab send 2 "text"
+                 type text to tab 2's agent, and Enter
+  vilu tab wait 2
+                 until tab 2's agent is done; exits 2 if it needs you
   vilu install-hooks claude|codex
                  let tabs know when an agent waits or is done,
                  and resume it after a reboot

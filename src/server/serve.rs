@@ -279,6 +279,26 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
         ToServer::SetState { tab, state, said } => app.set_state(tab, state, said),
         ToServer::Session { tab, session } => app.set_session(tab, session),
         ToServer::Doing { tab, cwd, editing } => app.set_doing(tab, cwd, editing),
+        ToServer::TabSend { tab, text } => {
+            let answer = app.send_to(&tab, &text);
+            if let Some(client) = clients.get(&id) {
+                tell(
+                    &client.out,
+                    &answer.map_or_else(ToClient::Error, ToClient::Text),
+                );
+            }
+            Action::Redraw
+        }
+        ToServer::TabState { tab } => {
+            if let Some(client) = clients.get(&id) {
+                let answer = app.tab_state(&tab);
+                tell(
+                    &client.out,
+                    &answer.map_or_else(ToClient::Error, ToClient::Text),
+                );
+            }
+            Action::Nothing
+        }
     }
 }
 

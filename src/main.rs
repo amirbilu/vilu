@@ -17,6 +17,8 @@ vilu: a vim-inspired agent multiplexer
 
   vilu                         attach, starting the server if needed
   vilu ls                      the tabs, and what each agent is doing
+  vilu tab send <tab> <text>   type text to a tab's agent, and Enter
+  vilu tab wait <tab>          until its agent is done; 2 if it waits for you
   vilu kill                    stop the server and every agent
   vilu install-hooks claude    let tabs know when Claude Code waits or is done
   vilu install-hooks codex     the same for Codex
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
         Some("install-hooks") => vilu::install_hooks(args.get(1).map(String::as_str)),
         Some("set-state") => server::client::set_state(&args[1..]),
         Some("hook") => server::client::hook(&args[1..]),
+        Some("tab") => server::client::tab(&args[1..]),
         Some("-h" | "--help" | "help") => {
             print!("{USAGE}");
             Ok(())

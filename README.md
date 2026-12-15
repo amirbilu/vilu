@@ -68,6 +68,15 @@ vilu ls       # tabs and what each agent is doing
 vilu kill     # stop everything
 ```
 
+Agents can be driven from a script, or from another agent:
+
+```sh
+vilu tab send 2 "Review the uncommitted changes"   # tab 2, or its folder's name
+vilu tab wait 2    # until it's done, then its last message; exits 2 if it needs you
+```
+
+Anything running as you can do this, as with `tmux send-keys`.
+
 | Key                        | Does                                         |
 | -------------------------- | -------------------------------------------- |
 | `Ctrl-w N`, `i`            | NORMAL mode; back to typing                  |

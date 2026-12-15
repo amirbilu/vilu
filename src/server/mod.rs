@@ -51,6 +51,12 @@ pub enum ToServer {
         cwd: Option<PathBuf>,
         editing: Option<PathBuf>,
     },
+    /// `vilu tab send`: type `text` to a tab, by its number or folder, and
+    /// press Enter. Answered with [`ToClient::Text`] or [`ToClient::Error`].
+    TabSend { tab: String, text: String },
+    /// `vilu tab wait`: what a tab's agent is doing, and what it said, as
+    /// [`ToClient::Text`]: the state, a tab, and the words.
+    TabState { tab: String },
 }
 
 /// What the server says to a client.
@@ -63,6 +69,8 @@ pub enum ToClient {
     Text(String),
     /// Leave, and why: the client was detached, or the server stopped.
     Bye(String),
+    /// What could not be done, for a command such as `vilu tab send`.
+    Error(String),
 }
 
 /// A frame's bytes as one block, and not one byte at a time. On the socket
