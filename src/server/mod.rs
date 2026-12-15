@@ -31,8 +31,6 @@ pub enum ToServer {
     List,
     /// `vilu2 kill`.
     Kill,
-    /// `vilu2 report ...`, from an agent's hook.
-    Report(Vec<String>),
 }
 
 /// What the server says to a client.

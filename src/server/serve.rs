@@ -257,10 +257,6 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
             Action::Nothing
         }
         ToServer::Kill => Action::Stop,
-        ToServer::Report(args) => {
-            app.report(args);
-            Action::Redraw
-        }
     }
 }
 

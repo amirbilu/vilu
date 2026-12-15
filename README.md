@@ -57,32 +57,29 @@ server opens them again: after a reboot, `vilu2` brings back your tabs with
 a shell in each. What ran in them is yours to start again, such as
 `claude --continue`.
 
-This is the layout the code will grow into.
+The code:
 
 ```
 src/
-  main.rs            which role this process plays: window, server or report
-  app.rs             what is open, and which window has the keys; events in,
-                     frames out
-  command.rs         the `:` commands
-  config.rs          the config file, and the built-in key table
+  main.rs            which role this process plays: client or server
+  app.rs             the tabs and what each client sees; keys in, actions out
+  agent.rs           what a new tab runs: your shell
   state.rs           the tabs saved between runs
-  agent.rs           the agents it knows: how to start and resume each
   git.rs             what git says about a repository
-  tree.rs            a directory's files, as rows
+  tree.rs            a folder's files, as rows
+  changes.rs         the files git says changed, as rows
   diff.rs            a file's changes, as two sides
+  file.rs            a file's text, with its syntax colors from highlight.rs
   watch.rs           notice of files changing
+  theme.rs           the colors
   vim/               the editing model every window shares
-    buffer.rs          lines with a cursor, and the motions over them
-    window.rs          a buffer shown in an area of the screen
-    keys.rs            key names, and the keys a config maps to actions
+    buffer.rs          what a window shows, as rows
+    window.rs          a buffer in an area of the screen, with a cursor
   ui/                drawing the screen, and nothing else
-    tabs.rs            the row of sessions
-    windows.rs         the main and side windows
+    tabs.rs            the row of tabs
     command_row.rs     the statusline, or a `:` command being typed
   session/           one tab
-    terminal.rs        the pseudo-terminal an agent runs in, and its screen
-    status.rs          working, waiting or idle, as the agent reports it
+    terminal.rs        the pseudo-terminal its program runs in, and its screen
   server/            the app as a background process, and its clients
     serve.rs           runs the app, draws a frame for each attached client
     client.rs          a client: keys and size in, frames out

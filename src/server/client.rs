@@ -95,17 +95,6 @@ pub fn kill() -> Result {
     })
 }
 
-/// Pass on what an agent's hook says it is doing: `--state working`. With no
-/// server running there is no one to tell, which is not the hook's problem.
-pub fn report(args: &[String]) -> Result {
-    runtime()?.block_on(async {
-        if let Ok(mut stream) = connect().await {
-            super::send(&mut stream, &ToServer::Report(args.to_vec())).await?;
-        }
-        Ok(())
-    })
-}
-
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

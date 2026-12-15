@@ -233,8 +233,6 @@ pub fn agent_size(size: Size, side_open: bool) -> Size {
 
 pub struct App {
     pub started: Instant,
-    /// What agents reported, newest last.
-    pub reports: Vec<String>,
     pub tabs: Vec<Tab>,
     /// By client id.
     views: HashMap<usize, View>,
@@ -257,7 +255,6 @@ impl App {
     pub fn new(agent: (String, Vec<String>), events: Events, news: UnboundedSender<News>) -> App {
         App {
             started: Instant::now(),
-            reports: Vec::new(),
             tabs: Vec::new(),
             views: HashMap::new(),
             recent: None,
@@ -1273,18 +1270,12 @@ impl App {
         true
     }
 
-    pub fn report(&mut self, args: Vec<String>) {
-        self.reports.push(args.join(" "));
-        let excess = self.reports.len().saturating_sub(5);
-        self.reports.drain(..excess);
-    }
-
     /// One line for `vilu2 ls`.
     pub fn summary(&self) -> String {
         let pid = std::process::id();
         let up = self.started.elapsed().as_secs();
         format!(
-            "vilu2 server {pid}, up {up}s, {} client(s) attached, {} agent(s)",
+            "vilu2 server {pid}, up {up}s, {} client(s) attached, {} tab(s)",
             self.views.len(),
             self.tabs.len()
         )
@@ -1776,14 +1767,5 @@ mod tests {
         assert_eq!(folder(here, ""), here);
         assert_eq!(folder(here, "sub"), here.join("sub"));
         assert_eq!(folder(here, "/tmp"), Path::new("/tmp"));
-    }
-
-    #[test]
-    fn only_the_last_reports_are_kept() {
-        let mut app = app();
-        for n in 0..8 {
-            app.report(vec![format!("{n}")]);
-        }
-        assert_eq!(app.reports, ["3", "4", "5", "6", "7"]);
     }
 }

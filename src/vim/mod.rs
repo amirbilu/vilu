@@ -2,7 +2,6 @@
 //! motions over them.
 
 mod buffer;
-mod keys;
 mod window;
 
 pub use buffer::Buffer;

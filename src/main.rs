@@ -1,11 +1,10 @@
-//! vilu2: a vim-inspired multiplexer for coding agents.
+//! vilu2: a vim-inspired terminal multiplexer for working with coding agents.
 //!
 //! One binary, run as a window onto the server or as the server itself.
 //!
 //!   vilu2               attach, starting the server if it isn't running
 //!   vilu2 ls            whether the server runs, and its windows
-//!   vilu2 kill          stop the server and every agent in it
-//!   vilu2 report ...    from an agent's hook: what it is doing
+//!   vilu2 kill          stop the server and every tab in it
 
 use std::{env, process::ExitCode};
 
@@ -18,7 +17,6 @@ fn main() -> ExitCode {
         Some(SERVE) => server::serve::run(),
         Some("ls") => server::client::list(),
         Some("kill") => server::client::kill(),
-        Some("report") => server::client::report(&args[1..]),
         Some("-V" | "--version") => {
             println!("vilu2 {}", env!("CARGO_PKG_VERSION"));
             Ok(())

@@ -2,7 +2,6 @@
 
 mod command_row;
 mod tabs;
-mod windows;
 
 use ratatui::{
     Frame,
