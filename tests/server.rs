@@ -328,7 +328,7 @@ async fn the_tabs_open_last_time_reopen_and_are_saved_where_they_got_to() {
     let mut server = Server::start(&socket, "exec sh");
     let mut window = attach(&socket, 80, 16).await;
     // Both, with the second shown as it was: its folder is in the sidebar.
-    frames_until_all(&mut window, &["1 tmp", "2 vilu2", "AGENT"]).await;
+    frames_until_all(&mut window, &["1 tmp", "2 vilu2", "TERMINAL"]).await;
 
     type_text(&mut window, "cd /").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;

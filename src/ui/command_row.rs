@@ -36,7 +36,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
         .tab
         .and_then(|id| app.tabs.iter().find(|tab| tab.id == id));
     let (mode, color) = match (view.typing(), view.visual) {
-        (true, _) => ("AGENT", ADDED),
+        (true, _) => ("TERMINAL", ADDED),
         (false, Some(_)) => ("VISUAL LINE", VISUAL),
         (false, None) => ("NORMAL", ACTIVE_TAB),
     };

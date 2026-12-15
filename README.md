@@ -13,7 +13,7 @@ A tab whose program rings the bell, or sends a notification (OSC 9, 777
 or 99), while you look elsewhere turns amber until you look at it, and
 the bell goes on to your own terminal too. Claude Code does either when it
 stops for you: `/config` → Notifications.
-The bottom row is a statusline drawn like the tab row: AGENT at its left
+The bottom row is a statusline drawn like the tab row: TERMINAL at its left
 end means keys go to the program in the tab.
 
 ```
@@ -22,13 +22,13 @@ vilu2                 attach, starting the server and a tab if needed;
 vilu2 ls              what the server holds
 vilu2 kill            stop the server, and every agent with it
 
-AGENT mode            keys go to the agent
+TERMINAL mode         keys go to the program in the tab
   Ctrl-w N            to NORMAL mode
   Ctrl-w l  Ctrl-w h  to the side column, opening it, and back (or arrows)
   Ctrl-w d            leave; the agents keep running
   Ctrl-w Ctrl-w       a Ctrl-w for the agent
 NORMAL mode
-  i                   back to the agent
+  i                   back to TERMINAL mode
                       on the agent, NORMAL mode reads its terminal: what
                       scrolled off, then its screen; j k gg G Ctrl-d/u
                       move over it, and V y p pick its lines too

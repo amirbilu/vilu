@@ -66,8 +66,8 @@ pub enum Action {
 pub enum Mode {
     /// Keys are vilu2's.
     Normal,
-    /// Keys go to the agent.
-    Agent,
+    /// Keys go to the program in the tab, as in vim's terminal.
+    Terminal,
 }
 
 /// Which of its two lists the side column shows.
@@ -184,7 +184,7 @@ impl View {
 
     /// Keys go to the agent.
     pub fn typing(&self) -> bool {
-        self.mode == Mode::Agent && self.focus == MAIN && self.shown.is_none()
+        self.mode == Mode::Terminal && self.focus == MAIN && self.shown.is_none()
     }
 }
 
@@ -340,7 +340,7 @@ impl App {
         view.focus = MAIN;
         view.pending = None;
         view.mode = match id {
-            Some(_) => Mode::Agent,
+            Some(_) => Mode::Terminal,
             None => Mode::Normal,
         };
         self.fit(client);
@@ -577,7 +577,7 @@ impl App {
                 }
                 Some('h') => {
                     // From the side, or from typing: it was live until now.
-                    let live = view.focus != MAIN || view.mode == Mode::Agent;
+                    let live = view.focus != MAIN || view.mode == Mode::Terminal;
                     view.mode = Mode::Normal;
                     view.focus = MAIN;
                     if live {
@@ -664,7 +664,7 @@ impl App {
             (_, Some('G')) if count > 0 => return self.go_to(client, count),
             (_, Some('G')) => return self.motion(client, Motion::Row(usize::MAX)),
             (_, Some('i' | 'a')) => match (view.focus, &view.shown, view.tab) {
-                (MAIN, None, Some(_)) => view.mode = Mode::Agent,
+                (MAIN, None, Some(_)) => view.mode = Mode::Terminal,
                 (MAIN, Some(_), _) => view.message = Some("This is for reading".into()),
                 _ => {}
             },
@@ -1012,7 +1012,7 @@ impl App {
         }
         self.back(client);
         if let Some(view) = self.views.get_mut(&client) {
-            view.mode = Mode::Agent;
+            view.mode = Mode::Terminal;
             view.focus = MAIN;
         }
         self.fit(client);
@@ -1030,7 +1030,7 @@ impl App {
         if view.shown.take().is_some() || view.focus != MAIN {
             view.focus = MAIN;
             if view.tab.is_some() {
-                view.mode = Mode::Agent;
+                view.mode = Mode::Terminal;
             }
         }
     }
