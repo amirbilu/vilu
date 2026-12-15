@@ -62,7 +62,7 @@ pub fn draw(frame: &mut Frame, app: &App, client: usize) {
     // The cursor is the agent's while typing to it, and otherwise the
     // focused window's: in an empty main window, its top-left.
     let focused = &view.windows[view.focus];
-    let reading = view.focus != MAIN || view.shown.is_some();
+    let reading = view.focus != MAIN || view.buffer(tab, MAIN).is_some();
     if view.mode == Mode::Normal || reading {
         cursor = match (reading, tab) {
             (false, None) => Some(Position::new(areas.main.x, areas.main.y)),

@@ -10,10 +10,13 @@ use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
-    grid::Dimensions,
+    grid::{Dimensions, Grid},
     index::{Column, Line},
     sync::FairMutex,
-    term::{Config, TermMode, cell::Flags},
+    term::{
+        Config, TermMode,
+        cell::{Cell, Flags},
+    },
     tty,
     vte::ansi::{Color as TermColor, NamedColor},
 };
@@ -202,30 +205,87 @@ impl Terminal {
     pub fn draw(&self, buf: &mut Buffer, area: Rect) -> Option<Position> {
         let term = self.term.lock();
         let grid = term.grid();
-        let cols = grid.columns().min(area.width.into());
-        let rows = grid.screen_lines().min(area.height.into());
-        let mut symbol = String::new();
-        for row in 0..rows {
-            let line = &grid[Line(row as i32)];
-            for col in 0..cols {
-                let cell = &line[Column(col)];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    continue;
-                }
-                symbol.clear();
-                symbol.push(cell.c);
-                symbol.extend(cell.zerowidth().into_iter().flatten());
-                buf[(area.x + col as u16, area.y + row as u16)]
-                    .set_symbol(&symbol)
-                    .set_style(style(cell.fg, cell.bg, cell.flags));
-            }
-        }
+        let (cols, rows) = paint(grid, buf, area, 0);
         let point = grid.cursor.point;
         let shown = term.mode().contains(TermMode::SHOW_CURSOR);
         let (row, col) = (usize::try_from(point.line.0).ok()?, point.column.0);
         (shown && row < rows && col < cols)
             .then(|| Position::new(area.x + col as u16, area.y + row as u16))
     }
+
+    /// Its lines, to read as a buffer: what scrolled off the top, oldest
+    /// first, then the screen. A line keeps its row as more scroll off.
+    pub fn line_count(&self) -> usize {
+        let term = self.term.lock();
+        let grid = term.grid();
+        grid.history_size() + grid.screen_lines()
+    }
+
+    /// The text of row `row`, without trailing blanks.
+    pub fn line_text(&self, row: usize) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let Some(line) = line_at(grid, row) else {
+            return String::new();
+        };
+        let line = &grid[line];
+        let text: String = (0..grid.columns())
+            .map(|col| &line[Column(col)])
+            .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+            .map(|cell| cell.c)
+            .collect();
+        text.trim_end().to_string()
+    }
+
+    /// Paint rows `top..` into `area`.
+    pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let first = top as i32 - grid.history_size() as i32;
+        paint(grid, buf, area, first);
+    }
+
+    /// The row and column of its cursor, counted as `line_text` counts, and
+    /// the row the screen starts on.
+    pub fn cursor(&self) -> (usize, usize, usize) {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let point = grid.cursor.point;
+        let history = grid.history_size();
+        let row = (history as i32 + point.line.0).max(0) as usize;
+        (row, point.column.0, history)
+    }
+}
+
+/// The grid's line on buffer row `row`, if there is one.
+fn line_at(grid: &Grid<Cell>, row: usize) -> Option<Line> {
+    let line = row as i32 - grid.history_size() as i32;
+    (line < grid.screen_lines() as i32).then_some(Line(line))
+}
+
+/// Copy the grid's lines from `first` on, cell by cell, into `area`; the
+/// columns and rows that fit.
+fn paint(grid: &Grid<Cell>, buf: &mut Buffer, area: Rect, first: i32) -> (usize, usize) {
+    let cols = grid.columns().min(area.width.into());
+    let last = grid.screen_lines() as i32;
+    let rows = ((last - first).max(0) as usize).min(area.height.into());
+    let mut symbol = String::new();
+    for row in 0..rows {
+        let line = &grid[Line(first + row as i32)];
+        for col in 0..cols {
+            let cell = &line[Column(col)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            symbol.clear();
+            symbol.push(cell.c);
+            symbol.extend(cell.zerowidth().into_iter().flatten());
+            buf[(area.x + col as u16, area.y + row as u16)]
+                .set_symbol(&symbol)
+                .set_style(style(cell.fg, cell.bg, cell.flags));
+        }
+    }
+    (cols, rows)
 }
 
 impl Drop for Terminal {
@@ -395,6 +455,22 @@ mod tests {
 
     fn enc(code: KeyCode, mods: KeyModifiers) -> Vec<u8> {
         encode(KeyEvent::new(code, mods), false)
+    }
+
+    #[test]
+    fn what_scrolled_off_is_read_before_the_screen() {
+        let size = Size { cols: 10, rows: 3 };
+        let terminal = Terminal::showing(size, "one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        assert_eq!(terminal.line_count(), 5);
+        let lines: Vec<String> = (0..6).map(|row| terminal.line_text(row)).collect();
+        assert_eq!(lines, ["one", "two", "three", "four", "five", ""]);
+        // The cursor is after "five", and the screen starts at "three".
+        assert_eq!(terminal.cursor(), (4, 4, 2));
+        let area = Rect::new(0, 0, 10, 3);
+        let mut buf = Buffer::empty(area);
+        terminal.render(&mut buf, area, 0);
+        let row = |y| (0..3).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert_eq!([row(0), row(1), row(2)], ["one", "two", "thr"]);
     }
 
     #[test]

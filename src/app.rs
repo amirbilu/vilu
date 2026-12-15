@@ -148,11 +148,15 @@ pub struct View {
 
 impl View {
     /// What window `at` shows. The main window has no buffer while the
-    /// agent is in it.
+    /// program in the tab is live in it: typed to, or seen from the side.
+    /// In Normal mode it is read as one, as in vim's Terminal-Normal mode.
     pub fn buffer<'a>(&'a self, tab: Option<&'a Tab>, at: usize) -> Option<Buffer<'a>> {
         Some(match (at, &self.shown, self.side) {
             (MAIN, Some(Shown::File(file)), _) => Buffer::File(file),
             (MAIN, Some(Shown::Diff(diff, _)), _) => Buffer::Diff(diff),
+            (MAIN, None, _) if self.mode == Mode::Normal && self.focus == MAIN => {
+                Buffer::Terminal(&tab?.terminal)
+            }
             (MAIN, None, _) => return None,
             (_, _, Side::Files) => Buffer::Tree(&self.tree),
             (_, _, Side::Changes) => Buffer::Changes(&tab?.changes),
@@ -361,10 +365,6 @@ impl App {
         let Some(view) = self.views.get_mut(&client) else {
             return;
         };
-        // A selection lasts as long as the main window is being read.
-        if view.focus != MAIN || view.shown.is_none() {
-            view.visual = None;
-        }
         // What it shows has been seen.
         if view.shown.is_none()
             && let Some(tab) = view
@@ -376,6 +376,10 @@ impl App {
         let tab = view
             .tab
             .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        // A selection lasts as long as the main window is being read.
+        if view.focus != MAIN || view.buffer(tab, MAIN).is_none() {
+            view.visual = None;
+        }
         for at in [MAIN, SIDE] {
             let mut window = view.windows[at];
             if let Some(buffer) = view.buffer(tab, at) {
@@ -499,11 +503,17 @@ impl App {
                 Some('d') => Action::Detach,
                 Some('N') => {
                     view.mode = Mode::Normal;
+                    self.read_terminal(client);
                     Action::Redraw
                 }
                 Some('h') => {
+                    // From the side, or from typing: it was live until now.
+                    let live = view.focus != MAIN || view.mode == Mode::Agent;
                     view.mode = Mode::Normal;
                     view.focus = MAIN;
+                    if live {
+                        self.read_terminal(client);
+                    }
                     Action::Redraw
                 }
                 Some('l') => {
@@ -565,7 +575,9 @@ impl App {
             },
             (_, Some(':')) => view.command = Some(String::new()),
             (_, Some(c @ ('g' | ']' | '['))) => view.pending = Some(c),
-            (_, Some('V')) if view.focus == MAIN && view.shown.is_some() => {
+            (_, Some('V'))
+                if view.focus == MAIN && (view.shown.is_some() || view.tab.is_some()) =>
+            {
                 let row = view.windows[MAIN].row;
                 view.visual = match view.visual {
                     Some(_) => None,
@@ -783,7 +795,16 @@ impl App {
                 None => format!("{path} "),
             }
         };
-        Some(match view.shown.as_ref()? {
+        let Some(shown) = &view.shown else {
+            // Text in the terminal itself, as it is.
+            let terminal = &view.tab.and_then(|id| self.tab(id))?.terminal;
+            let picked: Vec<String> = (first..=last).map(|row| terminal.line_text(row)).collect();
+            return Some(match picked.len() {
+                1 => format!("{} ", picked[0]),
+                _ => format!("{}\n", picked.join("\n")),
+            });
+        };
+        Some(match shown {
             Shown::File(file) => reference(file.path(), Some((first + 1, last + 1))),
             Shown::Diff(diff, root) => {
                 let path = root.join(&diff.file.path);
@@ -891,6 +912,29 @@ impl App {
         view.side_open = open;
         view.focus = if open { SIDE } else { MAIN };
         self.fit(client);
+        if !open {
+            self.read_terminal(client);
+        }
+    }
+
+    /// Start reading the tab's terminal where its screen is, with the
+    /// cursor on its cursor, as vim does on leaving Terminal mode.
+    fn read_terminal(&mut self, client: usize) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        let Some(tab) = view
+            .tab
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+        else {
+            return;
+        };
+        if view.shown.is_none() {
+            let (row, col, top) = tab.terminal.cursor();
+            let window = &mut view.windows[MAIN];
+            (window.row, window.col, window.top) = (row, col, top);
+        }
+        self.sync(client);
     }
 
     fn on_command_key(&mut self, client: usize, key: KeyEvent) -> Action {
@@ -1490,6 +1534,36 @@ mod tests {
         keys(&mut app, 0, "p");
         assert!(view(&app, 0).typing());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn normal_mode_reads_the_terminal_from_where_its_screen_is() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        // Typing: the program is live, with no buffer.
+        let buffer = |app: &App| {
+            let view = view(app, 0);
+            view.buffer(view.tab.and_then(|id| app.tab(id)), MAIN)
+                .is_some()
+        };
+        assert!(!buffer(&app));
+        keys(&mut app, 0, "^N");
+        assert!(buffer(&app));
+        let (row, _, top) = app.tabs[0].terminal.cursor();
+        assert_eq!(
+            (
+                view(&app, 0).windows[MAIN].row,
+                view(&app, 0).windows[MAIN].top
+            ),
+            (row, top)
+        );
+        // Its lines can be picked; from the side it is live again.
+        keys(&mut app, 0, "Vy");
+        assert_eq!(view(&app, 0).message.as_deref(), Some("1 line yanked"));
+        keys(&mut app, 0, "^l");
+        assert!(!buffer(&app));
+        keys(&mut app, 0, "^hi");
+        assert!(view(&app, 0).typing());
     }
 
     #[test]

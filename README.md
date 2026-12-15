@@ -26,12 +26,15 @@ AGENT mode            keys go to the agent
   Ctrl-w Ctrl-w       a Ctrl-w for the agent
 NORMAL mode
   i                   back to the agent
+                      on the agent, NORMAL mode reads its terminal: what
+                      scrolled off, then its screen; j k gg G Ctrl-d/u
+                      move over it, and V y p pick its lines too
   gt  gT              next and previous tab
   j k G gg  Ctrl-d/u  move, as in vim
   Enter               in the side column: open a folder, file or diff
   -                   the folder above
   ]c  [c              next and previous change, on to the next file
-  V  y               in a file or diff: pick lines, and keep them
+  V  y               pick lines, and keep them
   p                   put them in the tab's program as path:12-14, to
                       say what to do with them
   Ctrl-o              back to the agent from a file or diff
