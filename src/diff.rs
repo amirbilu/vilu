@@ -186,6 +186,16 @@ impl Diff {
         };
     }
 
+    /// Both sides of a row, to search in: the cursor has no text to move
+    /// along here, but the rows do have text.
+    pub fn search_text(&self, row: usize) -> String {
+        let Some(pair) = row.checked_sub(1).and_then(|row| self.rows.get(row)) else {
+            return self.line_text(row);
+        };
+        let sides = [text(pair, false), text(pair, true)];
+        sides.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
+
     /// Paint rows `top..` into `area`, the original in the left half.
     pub fn render(&self, buf: &mut Buffer, area: Rect, top: usize) {
         let (gutter, half) = self.widths(area.width);

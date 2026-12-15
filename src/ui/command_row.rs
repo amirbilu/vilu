@@ -21,8 +21,8 @@ use crate::{
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     frame.buffer_mut().set_style(area, Style::new().bg(BAR));
     if let Some(command) = &view.command {
-        frame.render_widget(Line::from(format!(":{command}")), area);
-        let x = area.x + 1 + command.chars().count() as u16;
+        frame.render_widget(Line::from(command.as_str()), area);
+        let x = area.x + command.chars().count() as u16;
         frame.set_cursor_position(Position::new(x.min(area.right().saturating_sub(1)), area.y));
         return;
     }

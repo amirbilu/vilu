@@ -35,6 +35,7 @@ NORMAL mode
   Enter               in the side column: open a folder, file or diff
   -                   the folder above
   ]c  [c              next and previous change, on to the next file
+  /text  n  N        search the window, and on or back; capitals must match
   V  y               pick lines, and keep them
   p                   put them in the tab's program as path:12-14, to
                       say what to do with them

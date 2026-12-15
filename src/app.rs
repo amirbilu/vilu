@@ -126,7 +126,7 @@ pub struct View {
     /// The id of the tab it shows.
     pub tab: Option<usize>,
     pub mode: Mode,
-    /// A `:` command being typed.
+    /// A `:` command or a `/` search being typed, with the `:` or `/`.
     pub command: Option<String>,
     pub message: Option<String>,
     /// The first key of two: `w` after Ctrl-w, `g`, `]`, `[`.
@@ -247,6 +247,8 @@ pub struct App {
     agent: (String, Vec<String>),
     /// What `y` kept for `p`: one for every client, as vim's is.
     register: String,
+    /// What was last searched for, also one for every client.
+    search: String,
 }
 
 impl App {
@@ -264,6 +266,7 @@ impl App {
             news,
             agent,
             register: String::new(),
+            search: String::new(),
         }
     }
 
@@ -613,7 +616,8 @@ impl App {
                 (MAIN, Some(_), _) => view.message = Some("This is for reading".into()),
                 _ => {}
             },
-            (_, Some(':')) => view.command = Some(String::new()),
+            (_, Some(c @ (':' | '/'))) => view.command = Some(c.to_string()),
+            (_, Some(c @ ('n' | 'N'))) => self.find(client, c == 'n'),
             (_, Some(c @ ('g' | ']' | '['))) => view.pending = Some(c),
             (_, Some('V'))
                 if view.focus == MAIN && (view.shown.is_some() || view.tab.is_some()) =>
@@ -986,18 +990,63 @@ impl App {
         };
         match key.code {
             KeyCode::Char(c) => command.push(c),
-            KeyCode::Backspace if command.is_empty() => view.command = None,
+            // Backspace on nothing gives up, as Esc does.
+            KeyCode::Backspace if command.len() <= 1 => view.command = None,
             KeyCode::Backspace => {
                 command.pop();
             }
             KeyCode::Esc => view.command = None,
             KeyCode::Enter => {
                 let line = view.command.take().unwrap_or_default();
-                return self.run(client, &line);
+                return match line.split_at(1) {
+                    (":", line) => self.run(client, line),
+                    (_, pattern) => {
+                        // With nothing typed, the last search again.
+                        if !pattern.is_empty() {
+                            self.search = pattern.to_string();
+                        }
+                        self.find(client, true);
+                        Action::Redraw
+                    }
+                };
             }
             _ => {}
         }
         Action::Redraw
+    }
+
+    /// Go to the next row of the focused window that has what was last
+    /// searched for, or the one before, round the ends. Capitals in it must
+    /// match; without any, either case does.
+    fn find(&mut self, client: usize, forward: bool) {
+        let pattern = &self.search;
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        let tab = view
+            .tab
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let Some(buffer) = view.buffer(tab, view.focus).filter(|_| !pattern.is_empty()) else {
+            return;
+        };
+        let fold = !pattern.contains(char::is_uppercase);
+        let (rows, row) = (buffer.line_count(), view.windows[view.focus].row);
+        let found = (1..=rows).find_map(|step| {
+            let at = (if forward {
+                row + step
+            } else {
+                row + rows - step
+            }) % rows;
+            let text = buffer.search_text(at);
+            let text = if fold { text.to_lowercase() } else { text };
+            let byte = text.find(pattern.as_str())?;
+            Some((at, text[..byte].chars().count()))
+        });
+        let focus = view.focus;
+        match found {
+            Some((row, col)) => (view.windows[focus].row, view.windows[focus].col) = (row, col),
+            None => view.message = Some(format!("Pattern not found: {pattern}")),
+        }
     }
 
     /// Run a `:` command typed in `client`.
@@ -1604,6 +1653,33 @@ mod tests {
         assert!(!buffer(&app));
         keys(&mut app, 0, "^hi");
         assert!(view(&app, 0).typing());
+    }
+
+    #[test]
+    fn a_search_goes_to_the_rows_that_match_and_round() {
+        let root = fixture("app-search");
+        let mut app = app_in(&root);
+        let row = |app: &App| side_row(app, 0);
+        // In the files: the root, b/, d/ (closed), c.txt, .hidden, a.txt.
+        keys(&mut app, 0, "^l/txt\n");
+        assert_eq!(row(&app).trim(), "c.txt");
+        keys(&mut app, 0, "n");
+        assert_eq!(row(&app).trim(), "a.txt");
+        keys(&mut app, 0, "n");
+        assert_eq!(row(&app).trim(), "c.txt");
+        keys(&mut app, 0, "N");
+        assert_eq!(row(&app).trim(), "a.txt");
+        // Capitals must match.
+        keys(&mut app, 0, "/A.TXT\n");
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some("Pattern not found: A.TXT")
+        );
+        // Backspace on nothing gives a search up.
+        keys(&mut app, 0, "/");
+        press(&mut app, 0, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(view(&app, 0).command, None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
