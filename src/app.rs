@@ -141,6 +141,9 @@ pub struct View {
     pub focus: usize,
     /// A file or diff in the main window, in the agent's place.
     pub shown: Option<Shown>,
+    /// The row a selection of lines in the main window began on, while
+    /// lines are being picked with `V`.
+    pub visual: Option<usize>,
 }
 
 impl View {
@@ -158,6 +161,12 @@ impl View {
 
     pub fn areas(&self) -> Areas {
         areas(self.size, self.side_open)
+    }
+
+    /// The first and last row picked in the main window.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let (from, to) = (self.visual?, self.windows[MAIN].row);
+        Some((from.min(to), from.max(to)))
     }
 
     /// Keys go to the agent.
@@ -231,6 +240,8 @@ pub struct App {
     news: UnboundedSender<News>,
     /// What a tab runs: the agent and its arguments.
     agent: (String, Vec<String>),
+    /// What `y` kept for `p`: one for every client, as vim's is.
+    register: String,
 }
 
 impl App {
@@ -247,6 +258,7 @@ impl App {
             events,
             news,
             agent,
+            register: String::new(),
         }
     }
 
@@ -275,6 +287,7 @@ impl App {
             windows: [Window::default(); 2],
             focus: MAIN,
             shown: None,
+            visual: None,
         };
         self.views.insert(client, view);
         match self.recent.or(self.tabs.first().map(|tab| tab.id)) {
@@ -348,6 +361,10 @@ impl App {
         let Some(view) = self.views.get_mut(&client) else {
             return;
         };
+        // A selection lasts as long as the main window is being read.
+        if view.focus != MAIN || view.shown.is_none() {
+            view.visual = None;
+        }
         // What it shows has been seen.
         if view.shown.is_none()
             && let Some(tab) = view
@@ -548,6 +565,16 @@ impl App {
             },
             (_, Some(':')) => view.command = Some(String::new()),
             (_, Some(c @ ('g' | ']' | '['))) => view.pending = Some(c),
+            (_, Some('V')) if view.focus == MAIN && view.shown.is_some() => {
+                let row = view.windows[MAIN].row;
+                view.visual = match view.visual {
+                    Some(_) => None,
+                    None => Some(row),
+                };
+            }
+            (KeyCode::Esc, _) => view.visual = None,
+            (_, Some('y')) => self.yank(client),
+            (_, Some('p')) => self.put(client),
             (_, Some('-')) => self.tree_up(client),
             _ => {}
         }
@@ -735,10 +762,92 @@ impl App {
     }
 
     /// Back from a file or diff to the agent, as from a jump in vim.
+    /// What `y` keeps for `p` to type for the agent: the lines picked in a
+    /// file or diff, as `path:12-14`, which any agent reads; lines a diff
+    /// shows the file has lost, as they were.
+    fn selection_text(&self, client: usize) -> Option<String> {
+        let view = self.views.get(&client)?;
+        let (first, last) = view.selection()?;
+        let cwd = view
+            .tab
+            .and_then(|id| self.tab(id))
+            .map(|tab| tab.cwd.as_path());
+        let reference = |path: &Path, lines: Option<(usize, usize)>| {
+            let path = cwd
+                .and_then(|cwd| path.strip_prefix(cwd).ok())
+                .unwrap_or(path)
+                .display();
+            match lines {
+                Some((one, other)) if one == other => format!("{path}:{one} "),
+                Some((one, other)) => format!("{path}:{one}-{other} "),
+                None => format!("{path} "),
+            }
+        };
+        Some(match view.shown.as_ref()? {
+            Shown::File(file) => reference(file.path(), Some((first + 1, last + 1))),
+            Shown::Diff(diff, root) => {
+                let path = root.join(&diff.file.path);
+                match diff.lines_now(first, last) {
+                    Some(numbers) => reference(&path, Some(numbers)),
+                    None => {
+                        let lost: Vec<String> = diff
+                            .lines_before(first, last)
+                            .iter()
+                            .map(|line| format!("-{line}"))
+                            .collect();
+                        format!(
+                            "{}\n{}\n",
+                            reference(&path, None).trim_end(),
+                            lost.join("\n")
+                        )
+                    }
+                }
+            }
+        })
+    }
+
+    /// Keep what is picked for `p`, and stop picking.
+    fn yank(&mut self, client: usize) {
+        let text = self.selection_text(client);
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        if let (Some((first, last)), Some(text)) = (view.selection(), text) {
+            self.register = text;
+            view.message = Some(match last - first {
+                0 => "1 line yanked".into(),
+                n => format!("{} lines yanked", n + 1),
+            });
+        }
+        view.visual = None;
+    }
+
+    /// Type what was yanked into the tab's program, and go back to it to say
+    /// what to do with it. Enter is left to you.
+    fn put(&mut self, client: usize) {
+        if self.register.is_empty() {
+            if let Some(view) = self.views.get_mut(&client) {
+                view.message = Some("Nothing in register \"".into());
+            }
+            return;
+        }
+        self.back(client);
+        if let Some(view) = self.views.get_mut(&client) {
+            view.mode = Mode::Agent;
+            view.focus = MAIN;
+        }
+        self.fit(client);
+        let id = self.views.get(&client).and_then(|view| view.tab);
+        if let Some(tab) = id.and_then(|id| self.tab(id)) {
+            tab.terminal.paste(&self.register);
+        }
+    }
+
     fn back(&mut self, client: usize) {
         let Some(view) = self.views.get_mut(&client) else {
             return;
         };
+        view.visual = None;
         if view.shown.take().is_some() || view.focus != MAIN {
             view.focus = MAIN;
             if view.tab.is_some() {
@@ -1045,6 +1154,7 @@ impl App {
 /// and go there to read it.
 fn show(view: &mut View, shown: Shown, row: usize) {
     view.shown = Some(shown);
+    view.visual = None;
     view.focus = MAIN;
     view.mode = Mode::Normal;
     let window = &mut view.windows[MAIN];
@@ -1299,6 +1409,9 @@ mod tests {
             panic!("no diff shown");
         };
         assert_eq!(diff.file.path, "a.txt");
+        // Its second row pairs `\tworld` with `there`, line 2 now.
+        keys(&mut app, 0, "jjVy");
+        assert_eq!(app.register, "a.txt:2 ");
         // The diff opens on its one change, so ]c goes to the next file.
         keys(&mut app, 0, "]c");
         let Some(Shown::Diff(diff, _)) = &view(&app, 0).shown else {
@@ -1345,6 +1458,38 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         let message = view(&app, 0).message.as_deref().unwrap();
         assert!(message.starts_with("no such folder"));
+    }
+
+    #[test]
+    fn v_y_p_puts_the_picked_lines_where_the_program_reads_them() {
+        let root = fixture("app-yank");
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^N");
+        assert_eq!(
+            press(&mut app, 0, KeyCode::Char('p'), KeyModifiers::NONE),
+            Action::Redraw
+        );
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some("Nothing in register \"")
+        );
+        // a.txt, the last file, has two lines.
+        keys(&mut app, 0, "^lG\nVj");
+        assert_eq!(view(&app, 0).selection(), Some((0, 1)));
+        keys(&mut app, 0, "y");
+        assert_eq!(app.register, "a.txt:1-2 ");
+        assert_eq!(view(&app, 0).message.as_deref(), Some("2 lines yanked"));
+        assert_eq!(view(&app, 0).visual, None);
+        // One line, and Esc stops picking.
+        keys(&mut app, 0, "Vy");
+        assert_eq!(app.register, "a.txt:2 ");
+        keys(&mut app, 0, "V");
+        press(&mut app, 0, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(view(&app, 0).visual, None);
+        // `p` goes back to the program, to type to it.
+        keys(&mut app, 0, "p");
+        assert!(view(&app, 0).typing());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

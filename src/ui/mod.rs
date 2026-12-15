@@ -14,7 +14,7 @@ use ratatui::{
 
 use crate::{
     app::{App, MAIN, Mode, Side, View},
-    theme::{ACTIVE_TAB, BAR, DIVIDER},
+    theme::{ACTIVE_TAB, BAR, DIVIDER, SELECTION},
 };
 
 const ACCENT: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
@@ -32,7 +32,25 @@ pub fn draw(frame: &mut Frame, app: &App, client: usize) {
     tabs::draw(frame, areas.tabs, app, view);
     let mut cursor = None;
     match (view.buffer(tab, MAIN), tab) {
-        (Some(buffer), _) => buffer.render(frame.buffer_mut(), areas.main, view.windows[MAIN].top),
+        (Some(buffer), _) => {
+            let top = view.windows[MAIN].top;
+            buffer.render(frame.buffer_mut(), areas.main, top);
+            // The rows picked with `V`, behind their text.
+            if let Some((first, last)) = view.selection() {
+                for row in first.max(top)..=last {
+                    let Some(y) = u16::try_from(row - top)
+                        .ok()
+                        .filter(|&y| y < areas.main.height)
+                    else {
+                        break;
+                    };
+                    let line = Rect::new(areas.main.x, areas.main.y + y, areas.main.width, 1);
+                    frame
+                        .buffer_mut()
+                        .set_style(line, Style::new().bg(SELECTION));
+                }
+            }
+        }
         (None, Some(tab)) => {
             let at = tab.terminal.draw(frame.buffer_mut(), areas.main);
             cursor = at.filter(|_| view.typing());

@@ -14,7 +14,7 @@ use ratatui::{
 
 use crate::{
     app::{App, MAIN, Shown, View},
-    theme::{ACTIVE_TAB, ADDED, BAR, CHANGES, DELETED, DIVIDER, INACTIVE_TAB},
+    theme::{ACTIVE_TAB, ADDED, BAR, CHANGES, DELETED, DIVIDER, INACTIVE_TAB, VISUAL},
     tree::icons_enabled,
 };
 
@@ -35,9 +35,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let tab = view
         .tab
         .and_then(|id| app.tabs.iter().find(|tab| tab.id == id));
-    let (mode, color) = match view.typing() {
-        true => ("AGENT", ADDED),
-        false => ("NORMAL", ACTIVE_TAB),
+    let (mode, color) = match (view.typing(), view.visual) {
+        (true, _) => ("AGENT", ADDED),
+        (false, Some(_)) => ("VISUAL LINE", VISUAL),
+        (false, None) => ("NORMAL", ACTIVE_TAB),
     };
     let on = |fg: Color| Style::new().fg(fg).bg(BAR);
     let block = Style::new().fg(BAR).bg(color).bold();
@@ -130,8 +131,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
 fn hint(view: &View, reading: bool) -> Vec<Span<'static>> {
     let pairs: &[(&str, &str)] = match (view.typing(), view.focus) {
         (true, _) => &[("^W N", "normal"), ("^W l", "files"), ("^W d", "leave")],
+        (false, MAIN) if view.visual.is_some() => &[("y", "yank"), ("Esc", "stop")],
         (false, MAIN) if view.shown.is_some() => {
-            &[("]c [c", "changes"), ("^O", "agent"), (":q", "close")]
+            &[("V", "pick"), ("p", "put"), ("]c", "next"), ("^O", "agent")]
         }
         (false, MAIN) => &[("i", "type"), ("^W l", "files"), ("gt gT", "tabs")],
         _ if reading => &[("Enter", "open"), ("^W h", "back"), ("^W c", "close")],

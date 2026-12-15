@@ -31,6 +31,9 @@ NORMAL mode
   Enter               in the side column: open a folder, file or diff
   -                   the folder above
   ]c  [c              next and previous change, on to the next file
+  V  y               in a file or diff: pick lines, and keep them
+  p                   put them in the tab's program as path:12-14, to
+                      say what to do with them
   Ctrl-o              back to the agent from a file or diff
   Ctrl-w c            in the side column: close it
   :files  :changes    what the side column shows, opening it
