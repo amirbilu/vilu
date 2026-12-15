@@ -45,6 +45,7 @@ NORMAL mode
   Ctrl-o              back to the agent from a file or diff
   Ctrl-w c            in the side column: close it
   :files  :changes    what the side column shows, opening it
+  :changes HEAD~1     compare with that commit; :changes to go back
   :tabnew [folder]    a new tab, in that folder
   :worktree {branch}  a new tab in a git worktree of the branch, beside
                       the repository; the branch is made if it is new

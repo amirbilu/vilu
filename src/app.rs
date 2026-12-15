@@ -120,6 +120,9 @@ pub struct Tab {
     /// Its program printed since its folder was last looked at: a shell
     /// that moved prints its prompt again.
     printed: bool,
+    /// The commit `:changes` was told to compare with, instead of where the
+    /// branch left master.
+    against: Option<String>,
 }
 
 /// What one client sees and is typing.
@@ -443,6 +446,7 @@ impl App {
             age: 0,
             rang: false,
             printed: false,
+            against: None,
         });
         Ok(id)
     }
@@ -1143,8 +1147,20 @@ impl App {
                 None
             }
             "changes" => {
-                self.show_in_side(client, Side::Changes);
-                None
+                let name = rest.trim();
+                match name.is_empty() || git::is_commit(&here, name) {
+                    true => {
+                        if let Some(tab) =
+                            self.tabs.iter_mut().find(|tab| Some(tab.id) == shown_tab)
+                        {
+                            tab.against = (!name.is_empty()).then(|| name.to_string());
+                            tab.stale = true;
+                        }
+                        self.show_in_side(client, Side::Changes);
+                        None
+                    }
+                    false => Some(format!("Not a commit: {name}")),
+                }
             }
             "worktree" => match git::worktree(&here, rest.trim()) {
                 Ok(dir) => {
@@ -1305,9 +1321,9 @@ impl App {
                 _ => None,
             })
             .collect();
-        let (cwd, news) = (tab.cwd.clone(), self.news.clone());
+        let (cwd, chosen, news) = (tab.cwd.clone(), tab.against.clone(), self.news.clone());
         std::thread::spawn(move || {
-            let git = git::probe(&cwd, None);
+            let git = git::probe(&cwd, chosen.as_deref());
             // Only diffs that differ from those shown are worth coloring.
             let diffs = shown
                 .into_iter()
@@ -1681,6 +1697,38 @@ mod tests {
         // What one client is typing is its own.
         keys(&mut app, 1, ":tab");
         assert_eq!(view(&app, 0).command, None);
+    }
+
+    #[test]
+    fn changes_can_be_told_which_commit_to_compare_with() {
+        let root = fixture("app-against");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status;
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "changes nowhere");
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some("Not a commit: nowhere")
+        );
+        assert_eq!(app.tabs[0].against, None);
+        command(&mut app, 0, "changes HEAD");
+        assert_eq!(app.tabs[0].against.as_deref(), Some("HEAD"));
+        assert_eq!(view(&app, 0).side, Side::Changes);
+        command(&mut app, 0, "changes");
+        assert_eq!(app.tabs[0].against, None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
