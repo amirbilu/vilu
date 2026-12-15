@@ -23,6 +23,7 @@ vilu2                 attach, starting the server and a tab if needed;
 vilu2 ls              what the server holds, and what each agent does
 vilu2 kill            stop the server, and every agent with it
 vilu2 set-state S     from an agent's hooks: working, waiting or done
+vilu2 install-hooks A set claude's or codex's hooks to call set-state
 
 TERMINAL mode         keys go to the program in the tab
   Ctrl-w N            to NORMAL mode
@@ -78,8 +79,11 @@ say that the agent waits for you; its hooks can, with `vilu2 set-state`.
 Each tab has `VILU2_TAB` and `VILU2_SOCKET` set, so a hook run by an agent
 in it knows where to report; outside a vilu2 tab, `vilu2 set-state` does
 nothing, so the hooks do no harm anywhere else. A progress bar ending does
-not end waiting: only the agent says it went on. For Claude Code, in
-`~/.claude/settings.json`:
+not end waiting: only the agent says it went on.
+
+`vilu2 install-hooks claude` adds these to `~/.claude/settings.json` (or
+under `$CLAUDE_CONFIG_DIR`), keeping what is there; run again, it does
+nothing:
 
 ```json
 {
@@ -93,9 +97,10 @@ not end waiting: only the agent says it went on. For Claude Code, in
 ```
 
 Waiting is a question or a permission to give; after you answer, the next
-tool's PostToolUse says it is working again. For Codex, in
-`~/.codex/config.toml`, `notify = ["vilu2", "set-state", "done"]` says when each
-turn ends.
+tool's PostToolUse says it is working again. `vilu2 install-hooks codex`
+puts `notify = ["vilu2", "set-state", "done"]` at the top of
+`~/.codex/config.toml` (or under `$CODEX_HOME`), which says when each turn
+ends; a `notify` of your own there is left as it is, and said.
 
 Keys can be changed in `~/.config/vilu2/config.toml` (or under
 `$XDG_CONFIG_HOME`). Every key vilu2 has is listed in
@@ -130,6 +135,7 @@ src/
   main.rs            which role this process plays: client or server
   app.rs             the tabs and what each client sees; keys in, actions out
   config.rs          the keys, from keys.toml and your config file
+  hooks.rs           install-hooks: agents' hooks set to say their state
   agent.rs           what a new tab runs: your shell
   state.rs           the tabs saved between runs
   git.rs             what git says about a repository
