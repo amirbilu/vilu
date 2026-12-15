@@ -177,6 +177,10 @@ async fn serve() -> Result {
     // Stopping: every client is told, and all are given one moment together
     // to hear it.
     drop(listener);
+    // As it is now: a tab closed just before is not opened again.
+    if let Some(file) = state.as_deref() {
+        state::save(file, &app.saved());
+    }
     let _ = fs::remove_file(&path);
     let writers: Vec<_> = clients
         .into_values()

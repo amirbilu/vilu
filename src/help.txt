@@ -37,6 +37,7 @@ COMMANDS
   :files  :changes [rev]      what the side column shows
   :42                         go to line 42
   :q  :q!                     close; stop what runs in the tab
+  :qa  :qa!                   close every tab; stop what runs in them
   :detach                     leave; the agents keep running
   :help                       this
   Tab                         complete a command or an agent

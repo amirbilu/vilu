@@ -1419,6 +1419,24 @@ impl App {
         let message = match word {
             "" => None,
             "detach" => return Action::Detach,
+            // As vim's :qa: every tab closed, unless an agent is at work in
+            // one; then the server stops.
+            "qa" | "qa!" | "qall" | "qall!" | "wqa" | "wqa!" | "wqall" | "wqall!" | "xa"
+            | "xa!" | "xall" | "xall!" => {
+                let running = self.tabs.iter().filter(|tab| tab.terminal.busy()).count();
+                if running > 0 && !word.ends_with('!') {
+                    let s = if running == 1 { "" } else { "s" };
+                    Some(format!(
+                        "Still running in {running} tab{s}; :qa! stops them, :detach leaves them"
+                    ))
+                } else {
+                    let ids: Vec<usize> = self.tabs.iter().map(|tab| tab.id).collect();
+                    for id in ids {
+                        self.close(id);
+                    }
+                    return Action::Stop;
+                }
+            }
             // As vim closes the window the cursor is in: the side column,
             // a file or diff, or the tab, but not an agent at work in it.
             "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" if in_side => {
@@ -2764,6 +2782,18 @@ mod tests {
         // A folder that is not there is not followed.
         app.set_doing(id, Some(root.join("gone")), None);
         assert_eq!(app.tabs[0].cwd, root.join("b"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn qa_closes_every_tab_and_stops() {
+        let root = fixture("app-qa");
+        let mut app = app_in(&root);
+        command(&mut app, 0, "tabnew");
+        keys(&mut app, 0, "^N:qa!");
+        let enter = press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((enter, app.tabs.len()), (Action::Stop, 0));
+        assert!(app.saved().tabs.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
