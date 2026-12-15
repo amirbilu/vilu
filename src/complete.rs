@@ -12,6 +12,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("changes", "the changes beside the tab"),
     ("detach", "leave; the agents keep running"),
     ("files", "the files beside the tab"),
+    ("help", "the keys and commands"),
     ("quit", "close the side, file or tab"),
     ("tabclose", "close the tab"),
     ("tabnew", "a new tab, with an agent"),

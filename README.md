@@ -67,6 +67,7 @@ vilu kill     # stop everything
 | `:agents`                  | every agent, and the ones installed          |
 | `:files` `:changes [rev]`  | side column                                  |
 | `:q` `:q!` `:detach`       | close; force; leave                          |
+| `:help`                    | all of this, inside vilu                     |
 
 Plus the usual motions, counts, `/` search, and `Tab` completion. `Esc` goes
 to the agent.

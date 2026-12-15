@@ -150,6 +150,7 @@ fn empty(frame: &mut Frame, area: Rect) {
         (":tabnew", "<Enter>", "to open a shell here"),
         (":agents", "<Enter>", "to list them all"),
         (":detach", "<Enter>", "to leave; the agents keep running"),
+        (":help", "<Enter>", "for the keys and commands"),
         (":q", "<Enter>", "to quit"),
     ];
     let widest = keys

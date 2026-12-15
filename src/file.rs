@@ -20,13 +20,21 @@ pub struct File {
     colors: Option<Vec<Colored>>,
     /// When the file was last written, as far as these lines know.
     modified: Option<SystemTime>,
+    /// Text vilu has in itself, such as `:help`: not read from a file.
+    own: bool,
 }
 
 impl File {
     /// Fails for files that cannot be read or are not UTF-8 text.
     pub fn open(path: &Path) -> io::Result<File> {
-        let modified = written(path);
-        let text = fs::read_to_string(path)?;
+        let mut file = File::text(path, &fs::read_to_string(path)?);
+        file.modified = written(path);
+        file.own = false;
+        Ok(file)
+    }
+
+    /// Text under a name, as if it were a file's.
+    pub fn text(path: &Path, text: &str) -> File {
         // Tabs are widened so a cursor column is a screen column.
         let widen = |line: &str| line.replace('\t', "    ");
         let lines: Vec<String> = text.lines().map(widen).collect();
@@ -35,19 +43,25 @@ impl File {
             true => highlight(&path.to_string_lossy(), &texts),
             false => None,
         };
-        Ok(File {
+        File {
             path: path.to_path_buf(),
             lines,
             colors,
-            modified,
-        })
+            modified: None,
+            own: true,
+        }
     }
 
     /// The file as it is now, if it was written since these lines were read.
     pub fn reread(&self) -> Option<File> {
-        (written(&self.path) != self.modified)
+        (!self.own && written(&self.path) != self.modified)
             .then(|| File::open(&self.path).ok())
             .flatten()
+    }
+
+    /// Whether this is vilu's own text, with no file behind it.
+    pub fn own(&self) -> bool {
+        self.own
     }
 
     pub fn path(&self) -> &Path {

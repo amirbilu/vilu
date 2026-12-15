@@ -41,6 +41,9 @@ use crate::{
 pub const MAIN: usize = 0;
 pub const SIDE: usize = 1;
 
+/// What `:help` shows.
+const HELP: &str = include_str!("help.txt");
+
 /// The width of the side column, and the narrowest screen that has one.
 const SIDE_WIDTH: u16 = 31;
 const MIN_WIDTH_FOR_SIDE: u16 = 60;
@@ -1104,6 +1107,11 @@ impl App {
                 let rows: Vec<String> = (first..=last).map(|row| agents.line_text(row)).collect();
                 format!("{}\n", rows.join("\n"))
             }
+            // vilu's own text, such as :help, has no file to point at.
+            Shown::File(file) if file.own() => {
+                let rows: Vec<String> = (first..=last).map(|row| file.line_text(row)).collect();
+                format!("{}\n", rows.join("\n"))
+            }
             Shown::File(file) => reference(file.path(), Some((first + 1, last + 1))),
             Shown::Diff(diff, root) => {
                 let path = root.join(&diff.file.path);
@@ -1397,6 +1405,13 @@ impl App {
             }
             "files" => {
                 self.show_in_side(client, Side::Files);
+                None
+            }
+            "h" | "help" => {
+                if let Some(view) = self.views.get_mut(&client) {
+                    let help = File::text(Path::new("help"), HELP);
+                    show(view, Shown::File(help), 0);
+                }
                 None
             }
             "agents" => {
@@ -2623,6 +2638,23 @@ mod tests {
         keys(&mut app, 0, &format!("{}G\n", at + 1));
         assert_eq!(app.tabs.len(), 3);
         assert_eq!(shown(&app, 0), Some(app.tabs[2].id));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn help_shows_the_keys_and_q_closes_it() {
+        let root = fixture("app-help");
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "help");
+        let first = view(&app, 0).buffer(None, MAIN).unwrap().line_text(0);
+        assert!(first.starts_with("vilu: a vim-inspired agent multiplexer"));
+        // Lines picked in it are put as they read: there is no file.
+        keys(&mut app, 0, "Vy");
+        assert!(app.register.starts_with("vilu: a vim"));
+        command(&mut app, 0, "q");
+        assert!(view(&app, 0).shown.is_none());
+        assert_eq!(app.tabs.len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
