@@ -32,6 +32,9 @@ NORMAL mode
                       on the agent, NORMAL mode reads its terminal: what
                       scrolled off, then its screen; j k gg G Ctrl-d/u
                       move over it, and V y p pick its lines too
+                      a program with the whole screen (less, vim) is
+                      paged with Ctrl-d/u, and j k past its edge turn
+                      its mouse wheel, if it listens for one
   gt  gT              next and previous tab, to type to it; 3gt: tab 3
   j k G gg  Ctrl-d/u  move, as in vim; a number counts: 5j, 42G
   :42                 to line 42; in a diff, the file's line 42

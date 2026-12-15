@@ -628,6 +628,9 @@ impl App {
         count: usize,
     ) -> Action {
         let times = count.max(1);
+        if let Some(action) = self.page(client, key, char, times) {
+            return action;
+        }
         let Some(view) = self.views.get_mut(&client) else {
             return Action::Nothing;
         };
@@ -679,6 +682,48 @@ impl App {
             _ => {}
         }
         Action::Redraw
+    }
+
+    /// A program that has the whole screen keeps what is off it to itself:
+    /// Ctrl-d and Ctrl-u ask it for that as Page Down and Page Up, and j or k
+    /// past its first or last row turn its mouse wheel. `None` for a key it
+    /// leaves to us.
+    fn page(
+        &self,
+        client: usize,
+        key: KeyEvent,
+        char: Option<char>,
+        times: usize,
+    ) -> Option<Action> {
+        let view = self.views.get(&client)?;
+        let tab = view.tab.and_then(|id| self.tab(id))?;
+        let terminal = &tab.terminal;
+        if view.focus != MAIN || view.shown.is_some() || !terminal.full_screen() {
+            return None;
+        }
+        let ctrl = key.modifiers == KeyModifiers::CONTROL;
+        let row = view.windows[MAIN].row;
+        let last = terminal.line_count().saturating_sub(1);
+        match (key.code, char) {
+            (KeyCode::Char(c @ ('d' | 'u')), _) if ctrl => {
+                let page = if c == 'd' {
+                    KeyCode::PageDown
+                } else {
+                    KeyCode::PageUp
+                };
+                for _ in 0..times {
+                    terminal.key(KeyEvent::from(page));
+                }
+            }
+            (KeyCode::Down, _) | (_, Some('j')) if row == last => {
+                terminal.wheel(true, times).then_some(())?;
+            }
+            (KeyCode::Up, _) | (_, Some('k')) if row == 0 => {
+                terminal.wheel(false, times).then_some(())?;
+            }
+            _ => return None,
+        }
+        Some(Action::Nothing)
     }
 
     /// Do `act` this many times.
