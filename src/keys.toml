@@ -25,6 +25,7 @@
 "[c" = "prev_change"
 "gt" = "next_tab"
 "gT" = "prev_tab"
+"gw" = "next_waiting"
 "<C-w>h" = "focus_left"
 "<C-w>l" = "focus_right"
 "<C-w><Left>" = "focus_left"

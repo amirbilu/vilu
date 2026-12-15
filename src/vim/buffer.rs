@@ -3,7 +3,9 @@
 
 use ratatui::layout::Rect;
 
-use crate::{changes::Changes, diff::Diff, file::File, session::Terminal, tree::Tree};
+use crate::{
+    agents::Agents, changes::Changes, diff::Diff, file::File, session::Terminal, tree::Tree,
+};
 
 /// What a window shows, borrowed for as long as it is looked at.
 pub enum Buffer<'a> {
@@ -13,6 +15,7 @@ pub enum Buffer<'a> {
     Diff(&'a Diff),
     /// A tab's terminal, read in Normal mode: what scrolled off, then its screen.
     Terminal(&'a Terminal),
+    Agents(&'a Agents),
 }
 
 impl Buffer<'_> {
@@ -23,6 +26,7 @@ impl Buffer<'_> {
             Buffer::Changes(changes) => changes.line_count(),
             Buffer::Diff(diff) => diff.line_count(),
             Buffer::Terminal(terminal) => terminal.line_count(),
+            Buffer::Agents(agents) => agents.line_count(),
         }
     }
 
@@ -34,6 +38,7 @@ impl Buffer<'_> {
             Buffer::Changes(changes) => changes.line_text(row),
             Buffer::Diff(diff) => diff.line_text(row),
             Buffer::Terminal(terminal) => terminal.line_text(row),
+            Buffer::Agents(agents) => agents.line_text(row),
         }
     }
 
@@ -53,6 +58,7 @@ impl Buffer<'_> {
             Buffer::Changes(changes) => changes.render(buf, area, top),
             Buffer::Diff(diff) => diff.render(buf, area, top),
             Buffer::Terminal(terminal) => terminal.render(buf, area, top),
+            Buffer::Agents(agents) => agents.render(buf, area, top),
         }
     }
 }

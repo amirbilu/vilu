@@ -35,7 +35,12 @@ pub enum ToServer {
     Kill,
     /// `vilu2 set-state`, from an agent's hooks: what the agent in tab
     /// `tab` is doing.
-    SetState { tab: usize, state: State },
+    /// What it said with it, such as why it waits.
+    SetState {
+        tab: usize,
+        state: State,
+        said: Option<String>,
+    },
 }
 
 /// What the server says to a client.

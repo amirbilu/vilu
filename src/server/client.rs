@@ -99,20 +99,61 @@ pub fn kill() -> Result {
 /// Say what the agent in this tab is doing: `working`, `waiting` or `done`.
 /// Run from an agent's hooks. Outside a vilu2 tab, or with the server gone,
 /// it does nothing, so the same hooks do no harm anywhere else.
-pub fn set_state(state: Option<&str>) -> Result {
-    let state: State = state.unwrap_or_default().parse()?;
+pub fn set_state(args: &[String]) -> Result {
+    let state: State = args.first().map_or("", String::as_str).parse()?;
     let Some(tab) = std::env::var("VILU2_TAB")
         .ok()
         .and_then(|tab| tab.parse().ok())
     else {
         return Ok(());
     };
+    let said = said(&args[1..]);
     runtime()?.block_on(async {
         if let Ok(mut stream) = connect().await {
-            super::send(&mut stream, &ToServer::SetState { tab, state }).await?;
+            let message = ToServer::SetState { tab, state, said };
+            super::send(&mut stream, &message).await?;
         }
         Ok(())
     })
+}
+
+/// What an agent said with its state, in a line: Codex's `notify` gives
+/// JSON as one more argument, Claude Code's hooks give it on stdin; other
+/// words after the state are taken as they are.
+fn said(rest: &[String]) -> Option<String> {
+    let text = match rest {
+        [] => piped()?,
+        rest => rest.join(" "),
+    };
+    let text = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(json) => [
+            "message",
+            "last_assistant_message",
+            "last-assistant-message",
+        ]
+        .iter()
+        .find_map(|key| json[key].as_str())?
+        .to_string(),
+        Err(_) => text,
+    };
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(line.chars().take(200).collect())
+}
+
+/// What was piped in, if anything is, within a moment: a hook that leaves
+/// stdin open must not hold the agent up.
+fn piped() -> Option<String> {
+    use std::io::{IsTerminal, Read};
+    if io::stdin().is_terminal() {
+        return None;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = io::stdin().take(1 << 20).read_to_string(&mut text);
+        let _ = sender.send(text);
+    });
+    receiver.recv_timeout(Duration::from_millis(300)).ok()
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {

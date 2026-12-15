@@ -73,6 +73,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
             let path = match shown {
                 Shown::File(file) => file.path().strip_prefix(cwd).unwrap_or(file.path()),
                 Shown::Diff(diff, _) => Path::new(&diff.file.path),
+                Shown::Agents(_) => Path::new("agents"),
             };
             path.display().to_string()
         }
@@ -136,10 +137,13 @@ fn hint(view: &View, reading: bool, window: &str) -> Vec<Span<'static>> {
     let pairs: &[(&str, &str)] = match (view.typing(), view.focus) {
         (true, _) => &[("^W N", "normal"), ("^W l", "files"), ("^W d", "leave")],
         (false, MAIN) if view.visual.is_some() => &[("y", "yank"), ("Esc", "stop")],
+        (false, MAIN) if matches!(view.shown, Some(Shown::Agents(_))) => {
+            &[("Enter", "go"), ("gw", "next waiting"), ("^O", "back")]
+        }
         (false, MAIN) if view.shown.is_some() => {
             &[("V", "pick"), ("p", "put"), ("]c", "next"), ("^O", "back")]
         }
-        (false, MAIN) => &[("i", "type"), ("^W l", "files"), ("gt gT", "tabs")],
+        (false, MAIN) => &[("i", "type"), ("gw", "who waits"), ("gt gT", "tabs")],
         _ if reading => &[("Enter", "open"), ("^W h", "back"), ("^W c", "close")],
         _ => &[],
     };

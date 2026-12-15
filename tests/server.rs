@@ -341,7 +341,7 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
     let ls = |socket: &Path| text(&run(socket, &["ls"]));
     let until = |socket: &Path, wanted: bool| {
         let start = Instant::now();
-        while ls(socket).contains("1 vilu2 working") != wanted {
+        while ls(socket).contains("working") != wanted {
             assert!(start.elapsed() < Duration::from_secs(5), "{}", ls(socket));
             sleep(Duration::from_millis(20));
         }
@@ -373,6 +373,45 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
             .status
             .success()
     );
+    // What it said with it: Codex's JSON as one more argument, Claude
+    // Code's on stdin, and only its first line.
+    let codex =
+        r#"{"type":"agent-turn-complete","last-assistant-message":"Renamed it.\nAll tests pass."}"#;
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "done", codex])
+            .status
+            .success()
+    );
+    assert!(ls(&socket).contains("Renamed it."));
+    assert!(!ls(&socket).contains("All tests pass"));
+    let mut claude = Command::new(BINARY)
+        .args(["set-state", "waiting"])
+        .env("VILU2_SOCKET", &socket)
+        .env("VILU2_TAB", "0")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let notification = r#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#;
+    use std::io::Write;
+    claude
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(notification.as_bytes())
+        .unwrap();
+    assert!(claude.wait().unwrap().success());
+    let listed = ls(&socket);
+    assert!(
+        listed.contains("waiting") && listed.contains("Claude needs your permission to use Bash"),
+        "{listed}"
+    );
+    // Back at work, what it said is old.
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "working"])
+            .status
+            .success()
+    );
+    assert!(!ls(&socket).contains("permission"));
     // Nor does vilu2 attach inside one of its own tabs.
     let inside = run_in(&socket, Some(0), &[]);
     assert!(text(&inside).contains("already in a vilu2 tab"));

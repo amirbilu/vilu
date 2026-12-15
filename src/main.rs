@@ -25,7 +25,7 @@ fn main() -> ExitCode {
         Some("ls") => server::client::list(),
         Some("kill") => server::client::kill(),
         Some("install-hooks") => vilu2::install_hooks(args.get(1).map(String::as_str)),
-        Some("set-state") => server::client::set_state(args.get(1).map(String::as_str)),
+        Some("set-state") => server::client::set_state(&args[1..]),
         Some("-V" | "--version") => {
             println!("vilu2 {}", env!("CARGO_PKG_VERSION"));
             Ok(())

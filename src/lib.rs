@@ -1,6 +1,7 @@
 //! vilu2: a vim-inspired multiplexer for coding agents.
 
 mod agent;
+mod agents;
 mod app;
 mod changes;
 mod config;

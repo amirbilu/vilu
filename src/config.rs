@@ -51,6 +51,8 @@ pub enum Act {
     SearchNext,
     SearchPrev,
     Redraw,
+    /// To the next tab whose agent needs you.
+    NextWaiting,
 }
 
 /// What keys are bound to: an action, or a command as typed after `:`.

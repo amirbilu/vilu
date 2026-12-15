@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    agents::Agents,
     changes::Changes,
     config::{self, Act, Bind, Config},
     diff::{self, Diff},
@@ -82,6 +83,8 @@ pub enum Side {
 /// What the main window shows in the agent's place.
 pub enum Shown {
     File(File),
+    /// `:agents`: every tab and what its agent is doing.
+    Agents(Agents),
     /// A diff, and the repository it is a diff in.
     Diff(Diff, PathBuf),
 }
@@ -128,6 +131,10 @@ pub struct Tab {
     /// What its agent last said it was doing, with `vilu2 set-state`: working,
     /// or waiting for you. Done is nothing.
     pub state: Option<State>,
+    /// When that last changed, and the first line of what the agent said
+    /// with it, such as why it waits.
+    pub since: Option<Instant>,
+    pub said: Option<String>,
 }
 
 /// What an agent says it is doing, with `vilu2 set-state` from its hooks.
@@ -207,6 +214,7 @@ impl View {
         Some(match (at, &self.shown, self.side) {
             (MAIN, Some(Shown::File(file)), _) => Buffer::File(file),
             (MAIN, Some(Shown::Diff(diff, _)), _) => Buffer::Diff(diff),
+            (MAIN, Some(Shown::Agents(agents)), _) => Buffer::Agents(agents),
             (MAIN, None, _) if self.mode == Mode::Normal && self.focus == MAIN => {
                 Buffer::Terminal(&tab?.terminal)
             }
@@ -526,6 +534,8 @@ impl App {
             printed: false,
             against: None,
             state: None,
+            since: None,
+            said: None,
         });
         Ok(id)
     }
@@ -751,6 +761,7 @@ impl App {
             Search => view.command = Some("/".into()),
             SearchNext | SearchPrev => self.find(client, act == SearchNext),
             Redraw => return Action::Refresh,
+            NextWaiting => return self.next_waiting(client),
         }
         Action::Redraw
     }
@@ -909,6 +920,14 @@ impl App {
         let Some(view) = self.views.get_mut(&client) else {
             return;
         };
+        // In the agents list, to the agent, to type to it.
+        if let (MAIN, Some(Shown::Agents(agents))) = (view.focus, &view.shown) {
+            let id = agents.tab(view.windows[MAIN].row);
+            if id.is_some() {
+                self.show_tab(client, id);
+            }
+            return;
+        }
         if view.focus != SIDE {
             return;
         }
@@ -1038,6 +1057,11 @@ impl App {
             });
         };
         Some(match shown {
+            // Rows of the list, as they read.
+            Shown::Agents(agents) => {
+                let rows: Vec<String> = (first..=last).map(|row| agents.line_text(row)).collect();
+                format!("{}\n", rows.join("\n"))
+            }
             Shown::File(file) => reference(file.path(), Some((first + 1, last + 1))),
             Shown::Diff(diff, root) => {
                 let path = root.join(&diff.file.path);
@@ -1290,6 +1314,14 @@ impl App {
                 self.show_in_side(client, Side::Files);
                 None
             }
+            "agents" => {
+                if let Some(view) = self.views.get_mut(&client) {
+                    let agents = Agents::of(&self.tabs);
+                    let row = shown_tab.map_or(0, |id| agents.row_of(id));
+                    show(view, Shown::Agents(agents), row);
+                }
+                None
+            }
             "changes" => {
                 let name = rest.trim();
                 match name.is_empty() || git::is_commit(&here, name) {
@@ -1347,15 +1379,60 @@ impl App {
     }
 
     /// What terminal `id` said.
-    /// What tab `id`'s agent says it is doing. Done or waiting out of sight,
-    /// its tab stands out as for the bell; waiting, until it goes on.
-    pub fn set_state(&mut self, id: usize, state: State) -> Action {
+    /// What tab `id`'s agent says it is doing, and what it said with it.
+    /// Done or waiting out of sight, its tab stands out as for the bell;
+    /// waiting, until it goes on. Back at work, what it said is old.
+    pub fn set_state(&mut self, id: usize, state: State, said: Option<String>) -> Action {
         let seen = self.seen(id);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return Action::Nothing;
         };
         tab.rang |= state != State::Working && !seen;
-        tab.state = (state != State::Done).then_some(state);
+        let now = (state != State::Done).then_some(state);
+        if tab.state != now || tab.since.is_none() {
+            tab.since = Some(Instant::now());
+        }
+        tab.state = now;
+        match said {
+            Some(said) => tab.said = Some(said),
+            None if state == State::Working => tab.said = None,
+            None => {}
+        }
+        self.list_agents();
+        Action::Redraw
+    }
+
+    /// Take the agents list again where it is shown. Whether it was.
+    fn list_agents(&mut self) -> bool {
+        let mut shown = false;
+        for view in self.views.values_mut() {
+            if let Some(Shown::Agents(agents)) = &mut view.shown {
+                *agents = Agents::of(&self.tabs);
+                shown = true;
+            }
+        }
+        shown
+    }
+
+    /// Go to the next tab, round the end, whose agent needs you: it waits,
+    /// or finished or rang out of sight.
+    fn next_waiting(&mut self, client: usize) -> Action {
+        let Some(view) = self.views.get_mut(&client) else {
+            return Action::Nothing;
+        };
+        let at = view
+            .tab
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
+            .unwrap_or(self.tabs.len().saturating_sub(1));
+        let count = self.tabs.len();
+        let next = (1..=count)
+            .map(|step| &self.tabs[(at + step) % count])
+            .find(|tab| tab.rang || tab.state == Some(State::Waiting))
+            .map(|tab| tab.id);
+        match next {
+            Some(id) => self.show_tab(client, Some(id)),
+            None => view.message = Some("No agent needs you".into()),
+        }
         Action::Redraw
     }
 
@@ -1376,7 +1453,7 @@ impl App {
         if let Some(state) = tab.and_then(|tab| tab.terminal.progress())
             && !(waiting && state == State::Done)
         {
-            self.set_state(id, state);
+            self.set_state(id, state, None);
         }
         let seen = self.seen(id);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
@@ -1432,11 +1509,12 @@ impl App {
     /// and read again the files clients are reading. Whether anything on
     /// screen changed.
     pub fn tick(&mut self) -> bool {
-        // An agent at work turns on its tab.
+        // An agent at work turns on its tab; the agents list's times go on.
         let mut changed = self
             .tabs
             .iter()
             .any(|tab| tab.state == Some(State::Working));
+        changed |= self.list_agents();
         for view in self.views.values_mut() {
             if let Some(Shown::File(file)) = &view.shown
                 && let Some(file) = file.reread()
@@ -1584,13 +1662,9 @@ impl App {
             self.views.len(),
             self.tabs.len()
         );
-        for (at, tab) in self.tabs.iter().enumerate() {
-            let state = match tab.state {
-                Some(State::Working) => "working",
-                Some(State::Waiting) => "waiting",
-                _ => "",
-            };
-            text.push_str(&format!("\n  {} {} {state}", at + 1, tab.name));
+        let agents = Agents::of(&self.tabs);
+        for row in 1..agents.line_count() {
+            text.push_str(&format!("\n {}", agents.line_text(row)));
         }
         text
     }
@@ -2239,24 +2313,65 @@ mod tests {
             let tabs = app.tabs.iter().map(|tab| (tab.state, tab.rang));
             tabs.collect::<Vec<_>>()
         };
-        app.set_state(first, State::Working);
-        app.set_state(second, State::Waiting);
+        app.set_state(first, State::Working, None);
+        app.set_state(second, State::Waiting, None);
         assert_eq!(
             states(&app),
             [(Some(State::Working), false), (Some(State::Waiting), false)]
         );
         // Done out of sight marks the tab, as the bell does; in sight, not.
-        app.set_state(first, State::Done);
-        app.set_state(second, State::Done);
+        app.set_state(first, State::Done, None);
+        app.set_state(second, State::Done, None);
         assert_eq!(states(&app), [(None, true), (None, false)]);
         // A key typed to an agent waiting for you is your answer.
-        app.set_state(second, State::Waiting);
+        app.set_state(second, State::Waiting, None);
         keys(&mut app, 0, "y");
         assert_eq!(app.tabs[1].state, None);
         // A tab that is gone is told nothing.
-        assert_eq!(app.set_state(99, State::Done), Action::Nothing);
+        assert_eq!(app.set_state(99, State::Done, None), Action::Nothing);
         assert_eq!("waiting".parse(), Ok(State::Waiting));
         assert!("lost".parse::<State>().is_err());
+    }
+
+    #[test]
+    fn gw_goes_to_the_next_agent_that_needs_you_and_agents_lists_them() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "tabnew");
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "tabnew");
+        let [first, second, third] = [app.tabs[0].id, app.tabs[1].id, app.tabs[2].id];
+        keys(&mut app, 0, "^N");
+        keys(&mut app, 0, "gw");
+        assert_eq!(view(&app, 0).message.as_deref(), Some("No agent needs you"));
+        // From the third, round the end to the first, then on to the second.
+        app.set_state(second, State::Waiting, Some("Allow Bash?".into()));
+        app.set_state(first, State::Done, None);
+        keys(&mut app, 0, "gw");
+        assert_eq!(shown(&app, 0), Some(first));
+        keys(&mut app, 0, "^Ngw");
+        assert_eq!(shown(&app, 0), Some(second));
+        // The list: one row a tab, with what its agent does and said.
+        app.set_state(third, State::Working, None);
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "agents");
+        let rows: Vec<String> = {
+            let view = view(&app, 0);
+            let buffer = view.buffer(None, MAIN).unwrap();
+            (0..buffer.line_count())
+                .map(|row| buffer.line_text(row))
+                .collect()
+        };
+        assert_eq!(rows[0], "agents");
+        assert!(rows[1].starts_with(" 1 ") && !rows[1].contains("waiting"));
+        assert!(rows[2].contains("waiting") && rows[2].ends_with("Allow Bash?"));
+        assert!(rows[3].contains("working"));
+        // It opens on the tab looked at; Enter goes to the agent, to type.
+        assert_eq!(view(&app, 0).windows[MAIN].row, 2);
+        keys(&mut app, 0, "j\n");
+        assert_eq!(shown(&app, 0), Some(third));
+        assert!(view(&app, 0).typing());
     }
 
     #[test]

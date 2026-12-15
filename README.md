@@ -99,6 +99,8 @@ TERMINAL mode the cursor is a block, as in vim.
 | `/` `n` `N`             | search the window; next, previous match           |
 | `]c` `[c`               | next, previous change, on to the next file        |
 | `gt` `gT` `3gt`         | next, previous, third tab                         |
+| `gw`                    | next tab whose agent needs you                    |
+| `:agents`               | every agent: doing what, since when, saying what  |
 | `Enter` `-`             | open what's under the cursor; up a folder         |
 | `V` `y` `p`             | pick lines, yank them, put them in the prompt     |
 | `Ctrl-o`                | back from a file or diff to the tab's program     |
@@ -147,6 +149,13 @@ it knows where to report. Outside a vilu2 tab, `vilu2 set-state` does nothing,
 so the hooks do no harm anywhere else. A key you type to a waiting agent is
 your answer, and ends its waiting.
 
+What a hook hands over is kept with the state: the `message` in the JSON
+Claude Code's hooks give on stdin, such as "Claude needs your permission to
+use Bash", or Codex's last message. Words after the state are taken too:
+`vilu2 set-state done "Tests pass"`. `:agents` lists every tab, what its
+agent is doing, for how long, and what it said; `Enter` goes to it, and `gw`
+goes to the next one that needs you. `vilu2 ls` says the same.
+
 A program that rings the bell, or sends a notification (OSC 9, 777 or 99),
 while you look elsewhere turns its tab amber too.
 
@@ -193,6 +202,7 @@ src/
   app.rs             the tabs and what each client sees; keys in, actions out
   config.rs          the keys, from keys.toml and your config file
   hooks.rs           install-hooks: agents' hooks set to say their state
+  agents.rs          :agents, the list of every tab's agent
   agent.rs           what a new tab runs: your shell
   state.rs           the tabs saved between runs
   git.rs             what git says about a repository
