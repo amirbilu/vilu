@@ -165,7 +165,9 @@ goes to the next one that needs you, `[w` to the one before. `vilu2 ls` says the
 Below the tabs, `:agents` lists the agents installed, found on your PATH:
 Claude Code (`Claude`), Codex, Gemini, Copilot, Cursor (`cursor-agent`) and
 OpenCode. `Enter` on one starts it in a new tab, as `:tabnew Claude` does:
-the tab's shell is given the command, as if you had typed it.
+the tab's shell is given the command, as if you had typed it. `Tab` after
+`:tabnew` completes an agent's name, as vim's wildmenu does: again for the
+next, `Shift-Tab` for the one before.
 
 A program that rings the bell, or sends a notification (OSC 9, 777 or 99),
 while you look elsewhere turns its tab amber too.

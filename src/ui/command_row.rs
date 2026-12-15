@@ -33,6 +33,23 @@ pub fn command_line(frame: &mut Frame, area: Rect, view: &View) {
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     frame.buffer_mut().set_style(area, Style::new().bg(BAR));
+    // While Tab goes through names, they have the statusline, as vim's
+    // wildmenu: the one put in stands out.
+    if let Some(wild) = &view.wild {
+        let names = wild
+            .names
+            .iter()
+            .enumerate()
+            .map(|(at, name)| match at == wild.at {
+                true => Span::styled(
+                    format!(" {name} "),
+                    Style::new().fg(BAR).bg(ACTIVE_TAB).bold(),
+                ),
+                false => Span::styled(format!(" {name} "), Style::new().fg(INACTIVE_TAB).bg(BAR)),
+            });
+        frame.render_widget(Line::from(names.collect::<Vec<_>>()), area);
+        return;
+    }
     let tab = view
         .tab
         .and_then(|id| app.tabs.iter().find(|tab| tab.id == id));

@@ -160,6 +160,14 @@ impl std::str::FromStr for State {
     }
 }
 
+/// What Tab completes in the command being typed: the names that fit, the
+/// one put in last, and the command before it.
+pub struct Wild {
+    pub names: Vec<String>,
+    pub at: usize,
+    before: String,
+}
+
 /// What one client sees and is typing.
 pub struct View {
     /// The client's whole screen.
@@ -169,6 +177,8 @@ pub struct View {
     pub mode: Mode,
     /// A `:` command or a `/` search being typed, with the `:` or `/`.
     pub command: Option<String>,
+    /// The names Tab goes through in the command, as vim's wildmenu.
+    pub wild: Option<Wild>,
     pub message: Option<String>,
     /// The first key of two: `w` after Ctrl-w, `g`, `]`, `[`.
     pub pending: Vec<KeyEvent>,
@@ -377,6 +387,7 @@ impl App {
             tab: None,
             mode: Mode::Normal,
             command: None,
+            wild: None,
             message: self.config_error.clone(),
             pending: Vec::new(),
             count: 0,
@@ -1224,13 +1235,39 @@ impl App {
     }
 
     fn on_command_key(&mut self, client: usize, key: KeyEvent) -> Action {
+        let tab = matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
+        let fresh = match self.views.get(&client) {
+            Some(view) if tab && view.wild.is_none() => view
+                .command
+                .as_deref()
+                .and_then(|line| self.completions(line)),
+            _ => None,
+        };
         let Some(view) = self.views.get_mut(&client) else {
             return Action::Nothing;
         };
+        if !tab {
+            view.wild = None;
+        }
         let Some(command) = &mut view.command else {
             return Action::Nothing;
         };
         match key.code {
+            // As vim's wildmenu: Tab puts in the first name that fits, then
+            // the next; Shift-Tab the one before.
+            KeyCode::Tab | KeyCode::BackTab => {
+                let forward = key.code == KeyCode::Tab;
+                if let Some(wild) = fresh {
+                    let at = if forward { 0 } else { wild.names.len() - 1 };
+                    view.wild = Some(Wild { at, ..wild });
+                } else if let Some(wild) = &mut view.wild {
+                    let count = wild.names.len();
+                    wild.at = (wild.at + if forward { 1 } else { count - 1 }) % count;
+                }
+                if let Some(wild) = &view.wild {
+                    *command = format!("{}{}", wild.before, wild.names[wild.at]);
+                }
+            }
             KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => view.command = None,
             // Other keys with Ctrl or Alt mean nothing here: not letters.
             KeyCode::Char(_)
@@ -1462,6 +1499,29 @@ impl App {
         }
         self.list_agents();
         Action::Redraw
+    }
+
+    /// What Tab can complete at the end of `line`: the name of an agent
+    /// after `:tabnew`, or after `:worktree` and a branch. Either case
+    /// fits.
+    fn completions(&self, line: &str) -> Option<Wild> {
+        let (word, rest) = line.strip_prefix(':')?.split_once(' ')?;
+        let words: Vec<&str> = rest.split(' ').collect();
+        let typed = match (word, &words[..]) {
+            ("tabnew", [typed]) | ("worktree", [_, typed]) => *typed,
+            _ => return None,
+        };
+        let names: Vec<String> = agents::installed(&self.config.agents)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| name.to_lowercase().starts_with(&typed.to_lowercase()))
+            .collect();
+        let before = line[..line.len() - typed.len()].to_string();
+        (!names.is_empty()).then_some(Wild {
+            names,
+            at: 0,
+            before,
+        })
     }
 
     /// The command of the agent `name`, if a name is given: an error for a
@@ -2527,6 +2587,44 @@ mod tests {
         assert_eq!(app.tabs.len(), 3);
         assert_eq!(shown(&app, 0), Some(app.tabs[2].id));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tab_completes_an_agent_after_tabnew_as_vim_s_wildmenu() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        app.set_config(crate::config::with(
+            "[agents]\nEcho = \"echo\"\nEd = \"ed\"",
+        ));
+        let line = |app: &App| view(app, 0).command.clone().unwrap_or_default();
+        let tab = |app: &mut App, code| press(app, 0, code, KeyModifiers::NONE);
+        keys(&mut app, 0, "^N:tabnew e");
+        tab(&mut app, KeyCode::Tab);
+        assert_eq!(line(&app), ":tabnew Echo");
+        assert_eq!(view(&app, 0).wild.as_ref().unwrap().names, ["Echo", "Ed"]);
+        tab(&mut app, KeyCode::Tab);
+        assert_eq!(line(&app), ":tabnew Ed");
+        tab(&mut app, KeyCode::Tab);
+        assert_eq!(line(&app), ":tabnew Echo");
+        tab(&mut app, KeyCode::BackTab);
+        assert_eq!(line(&app), ":tabnew Ed");
+        // Another key ends it, and what is typed stays.
+        keys(&mut app, 0, " ");
+        assert!(view(&app, 0).wild.is_none());
+        assert_eq!(line(&app), ":tabnew Ed ");
+        // After a branch, too; elsewhere, or with nothing that fits, Tab
+        // does nothing.
+        press(&mut app, 0, KeyCode::Esc, KeyModifiers::NONE);
+        keys(&mut app, 0, ":worktree fix ed");
+        tab(&mut app, KeyCode::Tab);
+        assert_eq!(line(&app), ":worktree fix Ed");
+        press(&mut app, 0, KeyCode::Esc, KeyModifiers::NONE);
+        for typed in [":tabnew zz", ":files e", ":tabnew Ed src"] {
+            keys(&mut app, 0, typed);
+            tab(&mut app, KeyCode::Tab);
+            assert_eq!(line(&app), typed);
+            press(&mut app, 0, KeyCode::Esc, KeyModifiers::NONE);
+        }
     }
 
     #[test]
