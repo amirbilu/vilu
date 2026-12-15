@@ -28,8 +28,7 @@ changed. **Point** at a line, and ask.
   `src/app.rs:3-5` in the agent's prompt.
 - **vim keys throughout.** Scrollback, files, changes, diffs: all buffers, all
   moved through with the motions your hands already know.
-- **Small on purpose.** One binary, about 5,000 lines of Rust. No plugins, no
-  config needed.
+- **Small on purpose.** One Rust binary. No plugins, no config needed.
 
 ## Install
 
