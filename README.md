@@ -17,6 +17,12 @@ The bottom row is a statusline drawn like the tab row: TERMINAL at its left
 end means keys go to the program in the tab; elsewhere the cursor is a
 block, as in vim.
 
+Not released yet. To build it and put it on your PATH, with Rust:
+
+```
+cargo install --locked --path .
+```
+
 ```
 vilu2                 attach, starting the server and a tab if needed;
                       a tab runs your $SHELL, where you start an agent
@@ -46,7 +52,7 @@ NORMAL mode
   -                   the folder above
   ]c  [c              next and previous change, on to the next file
   /text  n  N         search the window, and on or back; capitals must match
-  V  y               pick lines, and keep them
+  V  y                pick lines, and keep them
   p                   put them in the tab's program as path:12-14, to
                       say what to do with them
   Ctrl-o              back to TERMINAL mode from a file or diff
