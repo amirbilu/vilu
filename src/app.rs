@@ -134,6 +134,8 @@ pub struct View {
     pub message: Option<String>,
     /// The first key of two: `w` after Ctrl-w, `g`, `]`, `[`.
     pub pending: Option<char>,
+    /// A number typed before a key in Normal mode, 0 for none.
+    pub count: usize,
     pub side: Side,
     /// The side column is shown, as it is at first; Ctrl-w c closes it.
     pub side_open: bool,
@@ -289,6 +291,7 @@ impl App {
             command: None,
             message: None,
             pending: None,
+            count: 0,
             side: Side::Files,
             side_open: true,
             tree: Tree::new(here.clone()),
@@ -542,6 +545,18 @@ impl App {
             _ => None,
         };
         let typing = view.typing();
+        // A number before a key; `0` alone is a key of its own.
+        if let Some(digit @ '0'..='9') = char
+            && !typing
+            && view.pending.is_none()
+            && (digit != '0' || view.count > 0)
+        {
+            let digit = digit as usize - '0' as usize;
+            view.count = view.count.saturating_mul(10).saturating_add(digit);
+            return Action::Redraw;
+        }
+        let count = std::mem::take(&mut view.count);
+        let times = count.max(1);
         match view.pending.take() {
             Some('w') => match char {
                 Some('d') => Action::Detach,
@@ -575,8 +590,17 @@ impl App {
                 _ => Action::Redraw,
             },
             Some('g') => match char {
+                // With a count, the tab with that number.
+                Some('t') if count > 0 => {
+                    let id = self.tabs.get(count - 1).map(|tab| tab.id);
+                    if id.is_some() {
+                        self.show_tab(client, id);
+                    }
+                    Action::Redraw
+                }
                 Some('t') => self.step(client, 1),
-                Some('T') => self.step(client, -1),
+                Some('T') => self.step(client, -(times as isize)),
+                Some('g') if count > 0 => self.go_to(client, count),
                 Some('g') => self.motion(client, Motion::Row(0)),
                 _ => Action::Redraw,
             },
@@ -587,12 +611,19 @@ impl App {
                 Action::Redraw
             }
             None if typing => self.send_key(client, key),
-            None => self.normal_key(client, key, char),
+            None => self.normal_key(client, key, char, count),
         }
     }
 
     /// A key in Normal mode, with nothing pending.
-    fn normal_key(&mut self, client: usize, key: KeyEvent, char: Option<char>) -> Action {
+    fn normal_key(
+        &mut self,
+        client: usize,
+        key: KeyEvent,
+        char: Option<char>,
+        count: usize,
+    ) -> Action {
+        let times = count.max(1);
         let Some(view) = self.views.get_mut(&client) else {
             return Action::Nothing;
         };
@@ -605,12 +636,19 @@ impl App {
             (KeyCode::Char('d'), _) if ctrl => return self.motion(client, Motion::Scroll(half)),
             (KeyCode::Char('u'), _) if ctrl => return self.motion(client, Motion::Scroll(-half)),
             (KeyCode::Enter, _) => self.open_under_cursor(client),
-            (KeyCode::Down, _) | (_, Some('j')) => return self.motion(client, Motion::Down(1)),
-            (KeyCode::Up, _) | (_, Some('k')) => return self.motion(client, Motion::Up(1)),
-            (KeyCode::Left, _) | (_, Some('h')) => return self.across(client, 'h'),
-            (KeyCode::Right, _) | (_, Some('l')) => return self.across(client, 'l'),
+            (KeyCode::Down, _) | (_, Some('j')) => return self.motion(client, Motion::Down(times)),
+            (KeyCode::Up, _) | (_, Some('k')) => return self.motion(client, Motion::Up(times)),
+            (KeyCode::Left, _) | (_, Some('h')) => {
+                return self.repeat(times, |app| app.across(client, 'h'));
+            }
+            (KeyCode::Right, _) | (_, Some('l')) => {
+                return self.repeat(times, |app| app.across(client, 'l'));
+            }
             (_, Some(c @ ('0' | '$'))) => return self.across(client, c),
-            (_, Some(c @ ('w' | 'b' | 'e'))) => return self.motion(client, Motion::Word(c)),
+            (_, Some(c @ ('w' | 'b' | 'e'))) => {
+                return self.repeat(times, |app| app.motion(client, Motion::Word(c)));
+            }
+            (_, Some('G')) if count > 0 => return self.go_to(client, count),
             (_, Some('G')) => return self.motion(client, Motion::Row(usize::MAX)),
             (_, Some('i' | 'a')) => match (view.focus, &view.shown, view.tab) {
                 (MAIN, None, Some(_)) => view.mode = Mode::Agent,
@@ -619,7 +657,8 @@ impl App {
             },
             (_, Some(c @ (':' | '/'))) => view.command = Some(c.to_string()),
             (_, Some(c @ ('n' | 'N'))) => self.find(client, c == 'n'),
-            (_, Some(c @ ('g' | ']' | '['))) => view.pending = Some(c),
+            // The count waits with it for the key after.
+            (_, Some(c @ ('g' | ']' | '['))) => (view.pending, view.count) = (Some(c), count),
             (_, Some('V'))
                 if view.focus == MAIN && (view.shown.is_some() || view.tab.is_some()) =>
             {
@@ -636,6 +675,28 @@ impl App {
             _ => {}
         }
         Action::Redraw
+    }
+
+    /// Do `act` this many times.
+    fn repeat(&mut self, times: usize, mut act: impl FnMut(&mut App) -> Action) -> Action {
+        let mut action = Action::Nothing;
+        for _ in 0..times {
+            action = act(self);
+        }
+        action
+    }
+
+    /// Go to line `line` of the focused window, counted from 1: in a diff,
+    /// the row with that line of the file as it is now.
+    fn go_to(&mut self, client: usize, line: usize) -> Action {
+        let Some(view) = self.views.get(&client) else {
+            return Action::Nothing;
+        };
+        let row = match (&view.shown, view.focus) {
+            (Some(Shown::Diff(diff, _)), MAIN) => diff.row_of(line),
+            _ => line.saturating_sub(1),
+        };
+        self.motion(client, Motion::Row(row))
     }
 
     fn send_key(&mut self, client: usize, key: KeyEvent) -> Action {
@@ -707,11 +768,8 @@ impl App {
         };
         let next = (at as isize + by).rem_euclid(count) as usize;
         let id = self.tabs[next].id;
+        // To type to it, as in vilu1.
         self.show_tab(client, Some(id));
-        // Moving between tabs is reading, as in vim.
-        if let Some(view) = self.views.get_mut(&client) {
-            view.mode = Mode::Normal;
-        }
         Action::Redraw
     }
 
@@ -1105,7 +1163,13 @@ impl App {
                     false => Some(format!("no such folder: {}", cwd.display())),
                 }
             }
-            _ => Some(format!("not a command: {word}")),
+            _ => match word.parse::<usize>() {
+                Ok(line) => {
+                    self.go_to(client, line);
+                    None
+                }
+                Err(_) => Some(format!("not a command: {word}")),
+            },
         };
         if let Some(view) = self.views.get_mut(&client)
             && message.is_some()
@@ -1758,6 +1822,37 @@ mod tests {
         assert_eq!(app.tabs[2].cwd, beside);
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&beside).unwrap();
+    }
+
+    #[test]
+    fn a_number_before_a_key_counts() {
+        let root = fixture("app-count");
+        let lines: Vec<String> = (1..=50).map(|n| format!("line {n}")).collect();
+        std::fs::write(root.join("long.txt"), lines.join("\n")).unwrap();
+        let mut app = app_in(&root);
+        // long.txt is the last file.
+        keys(&mut app, 0, "^lG\n");
+        let row = |app: &App| view(app, 0).windows[MAIN].row;
+        keys(&mut app, 0, "5j");
+        assert_eq!(row(&app), 5);
+        keys(&mut app, 0, "42G");
+        assert_eq!(row(&app), 41);
+        keys(&mut app, 0, "10gg");
+        assert_eq!(row(&app), 9);
+        keys(&mut app, 0, "gg");
+        assert_eq!(row(&app), 0);
+        command(&mut app, 0, "30");
+        assert_eq!(row(&app), 29);
+        // A 0 after a digit is part of the number.
+        keys(&mut app, 0, "10j");
+        assert_eq!(row(&app), 39);
+        assert_eq!(view(&app, 0).count, 0);
+        // With tabs, the one with that number.
+        keys(&mut app, 0, "^o^N");
+        command(&mut app, 0, "tabnew");
+        keys(&mut app, 0, "^N1gt");
+        assert_eq!(shown(&app, 0), Some(app.tabs[0].id));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

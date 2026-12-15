@@ -32,8 +32,9 @@ NORMAL mode
                       on the agent, NORMAL mode reads its terminal: what
                       scrolled off, then its screen; j k gg G Ctrl-d/u
                       move over it, and V y p pick its lines too
-  gt  gT              next and previous tab
-  j k G gg  Ctrl-d/u  move, as in vim
+  gt  gT              next and previous tab, to type to it; 3gt: tab 3
+  j k G gg  Ctrl-d/u  move, as in vim; a number counts: 5j, 42G
+  :42                 to line 42; in a diff, the file's line 42
   Enter               in the side column: open a folder, file or diff
   -                   the folder above
   ]c  [c              next and previous change, on to the next file

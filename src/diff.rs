@@ -102,6 +102,16 @@ impl Diff {
         }
     }
 
+    /// The row that has a line of the file as it is now, or the one after
+    /// where it would be.
+    pub fn row_of(&self, line: usize) -> usize {
+        let from = |row: &Row| matches!(row, Row::Lines { right: Some((number, _)), .. } if *number >= line);
+        self.rows
+            .iter()
+            .position(from)
+            .map_or(usize::MAX, |row| row + 1)
+    }
+
     /// The pairs of lines on rows `first..=last`, leaving out the name.
     fn pairs(&self, first: usize, last: usize) -> impl Iterator<Item = (&Side, &Side)> {
         (first.max(1)..=last).filter_map(|row| match self.rows.get(row - 1)? {

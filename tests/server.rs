@@ -279,7 +279,7 @@ async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
     // Only the cells that differ from the other tab's are sent: "in /" is
     // the same in both.
     let here = &env!("CARGO_MANIFEST_DIR")[1..];
-    frames_until_all(&mut window, &[here, "NORMAL"]).await;
+    frames_until(&mut window, here).await;
 
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());

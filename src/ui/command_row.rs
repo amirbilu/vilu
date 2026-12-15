@@ -105,9 +105,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     right.push(Span::styled(format!(" {end} "), block));
 
     // The key typed so far, or the keys most likely wanted next.
+    // The count and key typed so far, as vim's showcmd has them.
+    let count = match view.count {
+        0 => String::new(),
+        n => n.to_string(),
+    };
     let next = match view.pending {
-        Some('w') => vec![Span::styled("^W ", on(CHANGES).bold())],
-        Some(key) => vec![Span::styled(format!("{key} "), on(CHANGES).bold())],
+        Some('w') => vec![Span::styled(format!("{count}^W "), on(CHANGES).bold())],
+        Some(key) => vec![Span::styled(format!("{count}{key} "), on(CHANGES).bold())],
+        None if !count.is_empty() => vec![Span::styled(format!("{count} "), on(CHANGES).bold())],
         None => hint(view, focused.is_some()),
     };
     let width = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
