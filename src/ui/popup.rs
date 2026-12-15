@@ -1,5 +1,5 @@
 //! A popup menu, as Neovim's: a column of names, each with a few words
-//! beside it, the one chosen picked out, in a thin border. It opens above a
+//! beside it, the one chosen picked out, in a thin border that touches it. It opens above a
 //! row, its names in line with the word they complete, inside the area it
 //! is given.
 
@@ -7,6 +7,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::Style,
+    symbols::border,
     text::{Line, Span},
     widgets::{Block, Clear},
 };
@@ -14,6 +15,21 @@ use ratatui::{
 use crate::{
     complete::Item,
     theme::{ACTIVE_TAB, BAR, DIVIDER, INACTIVE_TAB},
+};
+
+/// A thin line on the side of each border cell next to the names, so it
+/// touches them: a box-drawing line, in the middle of its cell, leaves half
+/// a cell between. No one character joins two such sides, so the corners
+/// are left blank.
+const HUGGING: border::Set = border::Set {
+    top_left: " ",
+    top_right: " ",
+    bottom_left: " ",
+    bottom_right: " ",
+    vertical_left: "▕",
+    vertical_right: "▏",
+    horizontal_top: "▁",
+    horizontal_bottom: "▔",
 };
 
 /// Most rows a popup has; more names scroll.
@@ -48,11 +64,13 @@ pub fn draw(frame: &mut Frame, area: Rect, x: u16, y: u16, items: &[Item], chose
         .min(area.right().saturating_sub(width))
         .max(area.x);
     let outer = Rect::new(x, y - height as u16 - 2, width, height as u16 + 2);
-    // The line is drawn in the middle of its cells: on the window's own
-    // background, it goes round the grey and not inside it.
+    // On the window's own background, round the grey.
     let thin = Style::new().fg(DIVIDER);
     frame.render_widget(Clear, outer);
-    frame.render_widget(Block::bordered().border_style(thin), outer);
+    frame.render_widget(
+        Block::bordered().border_set(HUGGING).border_style(thin),
+        outer,
+    );
     let (x, top, width) = (x + 1, outer.y + 1, width - 2);
     for (row, (at, item)) in items
         .iter()
@@ -110,10 +128,10 @@ mod tests {
     #[test]
     fn a_popup_opens_above_the_row_at_the_word() {
         let rows = drawn(&items(2), 1);
-        assert_eq!(rows[3], "  ┌────────────┐              ");
-        assert_eq!(rows[4], "  │name0  does │              ");
-        assert_eq!(rows[5], "  │name1  does │              ");
-        assert_eq!(rows[6], "  └────────────┘              ");
+        assert_eq!(rows[3], "   ▁▁▁▁▁▁▁▁▁▁▁▁               ");
+        assert_eq!(rows[4], "  ▕name0  does ▏              ");
+        assert_eq!(rows[5], "  ▕name1  does ▏              ");
+        assert_eq!(rows[6], "   ▔▔▔▔▔▔▔▔▔▔▔▔               ");
         assert!(rows[2].trim().is_empty() && rows[7].trim().is_empty());
         // The border is on the background; the names are on the grey.
         let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
