@@ -18,6 +18,7 @@ use tokio::{io::AsyncWriteExt, net::UnixStream, sync::mpsc};
 
 use super::{ToClient, ToServer};
 use crate::Result;
+use crate::app::State;
 
 /// Connect to the server, starting it first if nothing answers, and stay
 /// attached until it detaches or the server stops.
@@ -91,6 +92,25 @@ pub fn kill() -> Result {
         super::send(&mut stream, &ToServer::Kill).await?;
         // It closes the socket once it has stopped.
         while let Ok(Some(_)) = super::receive::<ToClient>(&mut stream).await {}
+        Ok(())
+    })
+}
+
+/// Say what the agent in this tab is doing: `working`, `waiting` or `done`.
+/// Run from an agent's hooks. Outside a vilu2 tab, or with the server gone,
+/// it does nothing, so the same hooks do no harm anywhere else.
+pub fn tell(state: Option<&str>) -> Result {
+    let state: State = state.unwrap_or_default().parse()?;
+    let Some(tab) = std::env::var("VILU2_TAB")
+        .ok()
+        .and_then(|tab| tab.parse().ok())
+    else {
+        return Ok(());
+    };
+    runtime()?.block_on(async {
+        if let Ok(mut stream) = connect().await {
+            super::send(&mut stream, &ToServer::Tell { tab, state }).await?;
+        }
         Ok(())
     })
 }

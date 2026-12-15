@@ -3,12 +3,14 @@
 use ratatui::{Frame, layout::Rect, style::Style, text::Line};
 
 use crate::{
-    app::{App, View},
+    app::{App, State, View},
     theme::{ACTIVE_TAB, BAR, CHANGES, INACTIVE_TAB},
 };
 
 /// Longest a tab's name is shown.
 const NAME: usize = 24;
+
+const TURNING: [char; 4] = ['◐', '◓', '◑', '◒'];
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let buf = frame.buffer_mut();
@@ -20,10 +22,19 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
             break;
         }
         let name: String = tab.name.chars().take(NAME).collect();
-        let label = format!(" {} {name} ", at + 1);
+        // An agent at work turns, a quarter every half second.
+        let label = match tab.state {
+            Some(State::Working) => {
+                let turn = (app.started.elapsed().as_millis() / 500) as usize % TURNING.len();
+                format!(" {} {name} {} ", at + 1, TURNING[turn])
+            }
+            _ => format!(" {} {name} ", at + 1),
+        };
         // One whose program rang the bell out of sight stands out, in the
-        // color of the changes, as in vilu1.
-        let style = match (tab.rang, view.tab == Some(tab.id)) {
+        // color of the changes, as in vilu1; as does one whose agent waits
+        // for you, until it goes on.
+        let calls = tab.rang || tab.state == Some(State::Waiting);
+        let style = match (calls, view.tab == Some(tab.id)) {
             (true, _) => Style::new().fg(BAR).bg(CHANGES).bold(),
             (false, true) => Style::new().fg(BAR).bg(ACTIVE_TAB).bold(),
             (false, false) => Style::new().fg(INACTIVE_TAB).bg(BAR),

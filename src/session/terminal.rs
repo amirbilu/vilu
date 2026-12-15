@@ -104,13 +104,15 @@ impl Terminal {
             .or_else(|| self.told.lock().clone())
     }
 
-    /// Run `program` with `args` in a new terminal, in `cwd`. What it says
-    /// arrives on `events` under `id`.
+    /// Run `program` with `args` in a new terminal, in `cwd`, with `env`
+    /// added to its environment. What it says arrives on `events` under
+    /// `id`.
     pub fn spawn(
         id: usize,
         size: Size,
         (program, args): (String, Vec<String>),
         cwd: Option<PathBuf>,
+        env: Vec<(String, String)>,
         events: Events,
     ) -> io::Result<Terminal> {
         let proxy = Proxy { id, events };
@@ -120,7 +122,10 @@ impl Terminal {
             env: HashMap::from([
                 ("TERM".into(), "xterm-256color".into()),
                 ("COLORTERM".into(), "truecolor".into()),
-            ]),
+            ])
+            .into_iter()
+            .chain(env)
+            .collect(),
             ..tty::Options::default()
         };
         let pty = tty::new(&options, size.window(), 0)?;

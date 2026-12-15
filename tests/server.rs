@@ -21,11 +21,19 @@ fn socket(name: &str) -> PathBuf {
 }
 
 fn run(socket: &Path, args: &[&str]) -> Output {
-    Command::new(BINARY)
-        .args(args)
-        .env("VILU2_SOCKET", socket)
-        .output()
-        .unwrap()
+    run_in(socket, None, args)
+}
+
+/// As run from inside tab `tab`, or from outside vilu2 with `None`, even
+/// when the tests run in a vilu2 tab.
+fn run_in(socket: &Path, tab: Option<usize>, args: &[&str]) -> Output {
+    let mut command = Command::new(BINARY);
+    command.args(args).env("VILU2_SOCKET", socket);
+    match tab {
+        Some(tab) => command.env("VILU2_TAB", tab.to_string()),
+        None => command.env_remove("VILU2_TAB"),
+    };
+    command.output().unwrap()
 }
 
 fn text(output: &Output) -> String {
@@ -62,6 +70,8 @@ impl Server {
             .env("SHELL", &shell)
             // Its saved tabs are its own, not those of the person testing.
             .env("XDG_STATE_HOME", folder)
+            // Nor is its config.
+            .env("XDG_CONFIG_HOME", folder)
             .spawn()
             .unwrap();
         let start = Instant::now();
@@ -309,6 +319,37 @@ async fn the_cursor_is_a_block_when_keys_are_ours() {
     bytes_until(&mut window, &["\x1b[2 q"]).await;
     type_text(&mut window, "i").await;
     bytes_until(&mut window, &["\x1b[0 q"]).await;
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
+async fn an_agent_tells_what_it_is_doing_from_its_tab() {
+    let socket = socket("tell");
+    // The tab's program reports as an agent's hook would, from inside it.
+    let mut server = Server::start(
+        &socket,
+        &format!("echo tab $VILU2_TAB; {BINARY} tell working; cat"),
+    );
+    let mut window = attach(&socket, 80, 16).await;
+    frames_until(&mut window, "tab 0").await;
+    let ls = |socket: &Path| text(&run(socket, &["ls"]));
+    let start = Instant::now();
+    while !ls(&socket).contains("1 vilu2 working") {
+        assert!(start.elapsed() < Duration::from_secs(5), "{}", ls(&socket));
+        sleep(Duration::from_millis(20));
+    }
+    // From the tab, done; from outside any tab, nothing, and no error.
+    assert!(run_in(&socket, Some(0), &["tell", "done"]).status.success());
+    assert!(!ls(&socket).contains("working"));
+    assert!(run_in(&socket, None, &["tell", "waiting"]).status.success());
+    assert!(!ls(&socket).contains("waiting"));
+    assert!(!run_in(&socket, Some(0), &["tell", "lost"]).status.success());
+    // Nor does vilu2 attach inside one of its own tabs.
+    let inside = run_in(&socket, Some(0), &[]);
+    assert!(text(&inside).contains("already in a vilu2 tab"));
 
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());

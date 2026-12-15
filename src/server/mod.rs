@@ -17,6 +17,8 @@ use std::{
 };
 
 use crossterm::event::Event;
+
+use crate::app::State;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -31,6 +33,9 @@ pub enum ToServer {
     List,
     /// `vilu2 kill`.
     Kill,
+    /// `vilu2 tell`, from an agent's hooks: what the agent in tab `tab`
+    /// is doing.
+    Tell { tab: usize, state: State },
 }
 
 /// What the server says to a client.

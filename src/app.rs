@@ -18,6 +18,7 @@ use std::{
 use alacritty_terminal::event::Event as TermEvent;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
@@ -124,6 +125,32 @@ pub struct Tab {
     /// The commit `:changes` was told to compare with, instead of where the
     /// branch left master.
     against: Option<String>,
+    /// What its agent last said it was doing, with `vilu2 tell`: working,
+    /// or waiting for you. Done is nothing.
+    pub state: Option<State>,
+}
+
+/// What an agent says it is doing, with `vilu2 tell` from its hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Working,
+    /// For you: a question, or a permission to give.
+    Waiting,
+    /// Finished what it was asked.
+    Done,
+}
+
+impl std::str::FromStr for State {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<State, String> {
+        match text {
+            "working" => Ok(State::Working),
+            "waiting" => Ok(State::Waiting),
+            "done" => Ok(State::Done),
+            _ => Err(format!("{text}: say working, waiting or done")),
+        }
+    }
 }
 
 /// What one client sees and is typing.
@@ -474,6 +501,14 @@ impl App {
             size,
             self.agent.clone(),
             Some(cwd.clone()),
+            // Where `vilu2 tell` reports to, from anything run in the tab.
+            vec![
+                ("VILU2_TAB".into(), id.to_string()),
+                (
+                    "VILU2_SOCKET".into(),
+                    crate::server::socket().to_string_lossy().into_owned(),
+                ),
+            ],
             self.events.clone(),
         )?;
         self.tabs.push(Tab {
@@ -490,6 +525,7 @@ impl App {
             rang: false,
             printed: false,
             against: None,
+            state: None,
         });
         Ok(id)
     }
@@ -1305,7 +1341,28 @@ impl App {
     }
 
     /// What terminal `id` said.
+    /// What tab `id`'s agent says it is doing. Done or waiting out of sight,
+    /// its tab stands out as for the bell; waiting, until it goes on.
+    pub fn tell(&mut self, id: usize, state: State) -> Action {
+        let seen = self.seen(id);
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return Action::Nothing;
+        };
+        tab.rang |= state != State::Working && !seen;
+        tab.state = (state != State::Done).then_some(state);
+        Action::Redraw
+    }
+
+    /// Whether a client shows tab `id`'s program, not covered by a file or
+    /// diff.
+    fn seen(&self, id: usize) -> bool {
+        self.views
+            .values()
+            .any(|view| view.tab == Some(id) && view.shown.is_none())
+    }
+
     pub fn on_term_event(&mut self, id: usize, event: TermEvent) -> Action {
+        let seen = self.seen(id);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return Action::Nothing;
         };
@@ -1320,10 +1377,6 @@ impl App {
                 Action::Redraw
             }
             TermEvent::Bell => {
-                let seen = self
-                    .views
-                    .values()
-                    .any(|view| view.tab == Some(id) && view.shown.is_none());
                 tab.rang |= !seen;
                 Action::Redraw
             }
@@ -1363,7 +1416,11 @@ impl App {
     /// and read again the files clients are reading. Whether anything on
     /// screen changed.
     pub fn tick(&mut self) -> bool {
-        let mut changed = false;
+        // An agent at work turns on its tab.
+        let mut changed = self
+            .tabs
+            .iter()
+            .any(|tab| tab.state == Some(State::Working));
         for view in self.views.values_mut() {
             if let Some(Shown::File(file)) = &view.shown
                 && let Some(file) = file.reread()
@@ -1506,11 +1563,20 @@ impl App {
     pub fn summary(&self) -> String {
         let pid = std::process::id();
         let up = self.started.elapsed().as_secs();
-        format!(
+        let mut text = format!(
             "vilu2 server {pid}, up {up}s, {} client(s) attached, {} tab(s)",
             self.views.len(),
             self.tabs.len()
-        )
+        );
+        for (at, tab) in self.tabs.iter().enumerate() {
+            let state = match tab.state {
+                Some(State::Working) => "working",
+                Some(State::Waiting) => "waiting",
+                _ => "",
+            };
+            text.push_str(&format!("\n  {} {} {state}", at + 1, tab.name));
+        }
+        text
     }
 }
 
@@ -2144,6 +2210,33 @@ mod tests {
         keys(&mut app, 0, "^N1gt");
         assert_eq!(shown(&app, 0), Some(app.tabs[0].id));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_says_what_it_is_doing_and_done_out_of_sight_marks_it() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "tabnew");
+        let [first, second] = [app.tabs[0].id, app.tabs[1].id];
+        let states = |app: &App| {
+            let tabs = app.tabs.iter().map(|tab| (tab.state, tab.rang));
+            tabs.collect::<Vec<_>>()
+        };
+        app.tell(first, State::Working);
+        app.tell(second, State::Waiting);
+        assert_eq!(
+            states(&app),
+            [(Some(State::Working), false), (Some(State::Waiting), false)]
+        );
+        // Done out of sight marks the tab, as the bell does; in sight, not.
+        app.tell(first, State::Done);
+        app.tell(second, State::Done);
+        assert_eq!(states(&app), [(None, true), (None, false)]);
+        // A tab that is gone is told nothing.
+        assert_eq!(app.tell(99, State::Done), Action::Nothing);
+        assert_eq!("waiting".parse(), Ok(State::Waiting));
+        assert!("lost".parse::<State>().is_err());
     }
 
     #[test]

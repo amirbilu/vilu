@@ -20,8 +20,9 @@ block, as in vim.
 ```
 vilu2                 attach, starting the server and a tab if needed;
                       a tab runs your $SHELL, where you start an agent
-vilu2 ls              what the server holds
+vilu2 ls              what the server holds, and what each agent does
 vilu2 kill            stop the server, and every agent with it
+vilu2 tell STATE      from an agent's hooks: working, waiting or done
 
 TERMINAL mode         keys go to the program in the tab
   Ctrl-w N            to NORMAL mode
@@ -67,6 +68,30 @@ The tabs are saved in `~/.local/state/vilu2/tabs` (or under
 server opens them again: after a reboot, `vilu2` brings back your tabs with
 a shell in each. What ran in them is yours to start again, such as
 `claude --continue`.
+
+An agent can say what it is doing, from its hooks, with `vilu2 tell`. Each
+tab has `VILU2_TAB` and `VILU2_SOCKET` set, so a hook run by an agent in it
+knows where to report. A tab whose agent is working shows a turning mark;
+one waiting for you is amber until the agent goes on, and one done while you
+looked elsewhere is amber until you look. Outside a vilu2 tab, `vilu2 tell`
+does nothing, so the hooks do no harm anywhere else. For Claude Code, in
+`~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "vilu2 tell working" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "vilu2 tell working" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "vilu2 tell waiting" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "vilu2 tell done" }] }]
+  }
+}
+```
+
+Waiting is a question or a permission to give; after you answer, the next
+tool's PostToolUse says it is working again. For Codex, in
+`~/.codex/config.toml`, `notify = ["vilu2", "tell", "done"]` says when each
+turn ends.
 
 Keys can be changed in `~/.config/vilu2/config.toml` (or under
 `$XDG_CONFIG_HOME`). Every key vilu2 has is listed in
