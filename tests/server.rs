@@ -144,6 +144,18 @@ async fn frames_until_all(window: &mut UnixStream, wanted: &[&str]) {
     }
 }
 
+/// Wait for frames whose bytes, escapes and all, hold everything `wanted`.
+async fn bytes_until(window: &mut UnixStream, wanted: &[&str]) {
+    let mut seen = String::new();
+    while !wanted.iter().all(|wanted| seen.contains(wanted)) {
+        let message = tokio::time::timeout(Duration::from_secs(5), receive(window)).await;
+        let Ok(Ok(Some(ToClient::Frame(bytes)))) = message else {
+            panic!("no {wanted:?} in time, having seen {seen:?}");
+        };
+        seen.push_str(&String::from_utf8_lossy(&bytes));
+    }
+}
+
 async fn press(window: &mut UnixStream, code: KeyCode, modifiers: KeyModifiers) {
     let key = Event::Key(KeyEvent::new(code, modifiers));
     send(window, &ToServer::Event(key)).await.unwrap();
@@ -287,6 +299,23 @@ async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
 }
 
 #[tokio::test]
+async fn the_cursor_is_a_block_when_keys_are_ours() {
+    let socket = socket("cursor");
+    let mut server = Server::start(&socket, "cat");
+    let mut window = attach(&socket, 80, 16).await;
+    bytes_until(&mut window, &["\x1b[0 q"]).await;
+    press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
+    type_text(&mut window, "N").await;
+    bytes_until(&mut window, &["\x1b[2 q"]).await;
+    type_text(&mut window, "i").await;
+    bytes_until(&mut window, &["\x1b[0 q"]).await;
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
 async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
     let socket = socket("notify");
     let mut server = Server::start(&socket, "sleep 1; printf '\\033]9;done\\007'; cat");
@@ -298,14 +327,7 @@ async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
 
     // The first tab filled in amber, and a bell for the client's terminal.
-    let mut seen = String::new();
-    while !(seen.contains("48;5;179m 1 ") && seen.contains('\x07')) {
-        let message = tokio::time::timeout(Duration::from_secs(5), receive(&mut window)).await;
-        let Ok(Ok(Some(ToClient::Frame(bytes)))) = message else {
-            panic!("no amber tab and bell, having seen {seen:?}");
-        };
-        seen.push_str(&String::from_utf8_lossy(&bytes));
-    }
+    bytes_until(&mut window, &["48;5;179m 1 ", "\x07"]).await;
 
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());

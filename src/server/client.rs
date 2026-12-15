@@ -148,6 +148,7 @@ impl Drop for Screen {
             stdout,
             DisableBracketedPaste,
             LeaveAlternateScreen,
+            crossterm::cursor::SetCursorStyle::DefaultUserShape,
             crossterm::cursor::Show
         );
         let _ = stdout.flush();

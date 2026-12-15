@@ -58,6 +58,9 @@ struct Display {
     /// with the next frame, as tmux passes it on: that terminal can say so
     /// while you are in another window.
     bell: bool,
+    /// The cursor shape last sent: a block when keys are vilu2's, as in
+    /// vim; the terminal's own while typing to the program.
+    block: Option<bool>,
 }
 
 async fn serve() -> Result {
@@ -274,6 +277,7 @@ impl Display {
             terminal,
             stale: true,
             bell: false,
+            block: None,
         })
     }
 }
@@ -307,9 +311,18 @@ fn draw(app: &App, clients: &mut HashMap<usize, Client>) {
         if std::mem::take(&mut display.bell) {
             bytes.push(0x07);
         }
+        let block = app.view(id).is_some_and(|view| !view.typing());
+        if display.block != Some(block) {
+            let shape = if block { "\x1b[2 q" } else { "\x1b[0 q" };
+            bytes.extend_from_slice(shape.as_bytes());
+        }
         // A frame not queued is drawn again: what it changed is still to
         // reach the client.
-        display.stale = !bytes.is_empty() && !tell(&client.out, &ToClient::Frame(bytes));
+        let sent = bytes.is_empty() || tell(&client.out, &ToClient::Frame(bytes));
+        display.stale = !sent;
+        if sent {
+            display.block = Some(block);
+        }
     }
 }
 
