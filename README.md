@@ -7,6 +7,8 @@ you pick ready to put in its prompt, and every tab telling you when its agent
 needs you. All in your terminal, with vim's modes and keys, kept running in a
 server when you close the window, as tmux keeps your shells.
 
+![Two Claude Code sessions in vilu: starting them from the agents list, seeing both finish, reading one's diff, picking lines in it and sending them back to the agent](assets/demo.gif)
+
 **Run** agents side by side. **See** which one needs you. **Read** what it
 changed. **Point** at a line, and ask.
 
