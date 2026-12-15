@@ -285,7 +285,7 @@ async fn tabnew_with_an_agent_types_its_command_to_the_new_shell() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "[agents]\nHello = \"echo hel''lo from the agent\"\n",
+        "[agents]\nHello = \"echo QZX''J9 WKQZ8\"\n",
     )
     .unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -294,8 +294,9 @@ async fn tabnew_with_an_agent_types_its_command_to_the_new_shell() {
     press(&mut window, KeyCode::Char('N'), KeyModifiers::SHIFT).await;
     type_text(&mut window, ":tabnew Hello").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
-    // What the shell said, not what was typed to it.
-    frames_until(&mut window, "hello from the agent").await;
+    // What the shell said, not what was typed to it; in letters the start
+    // screen has none of, as a frame leaves out a cell that is unchanged.
+    frames_until(&mut window, "QZXJ9 WKQZ8").await;
     assert!(text(&run(&socket, &["ls"])).contains("2 tab(s)"));
 
     assert!(run(&socket, &["kill"]).status.success());

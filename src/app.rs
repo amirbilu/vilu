@@ -2814,6 +2814,8 @@ mod tests {
         let here = Path::new("/srv/project");
         assert_eq!(folder(here, ""), here);
         assert_eq!(folder(here, "sub"), here.join("sub"));
-        assert_eq!(folder(here, "/tmp"), Path::new("/tmp"));
+        // As the system has it: on macOS, /tmp is /private/tmp.
+        let tmp = Path::new("/tmp").canonicalize().unwrap();
+        assert_eq!(folder(here, "/tmp"), tmp);
     }
 }
