@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    agents::Agents,
+    agents::{self, Agents},
     changes::Changes,
     config::{self, Act, Bind, Config},
     diff::{self, Diff},
@@ -384,7 +384,7 @@ impl App {
         self.views.insert(client, view);
         match self.recent.or(self.tabs.first().map(|tab| tab.id)) {
             Some(tab) => self.show_tab(client, Some(tab)),
-            None => self.open(client, here),
+            None => self.open(client, here, None),
         }
     }
 
@@ -485,12 +485,19 @@ impl App {
     }
 
     /// Start an agent in `cwd`, in a new tab the client then shows.
-    fn open(&mut self, client: usize, cwd: PathBuf) {
+    /// A new tab in `cwd`, shown to `client`; with a command, typed to its
+    /// shell, as you would.
+    fn open(&mut self, client: usize, cwd: PathBuf, command: Option<&str>) {
         let Some(view) = self.views.get(&client) else {
             return;
         };
         match self.spawn(cwd, agent_size(view.size, view.side_open)) {
-            Ok(id) => self.show_tab(client, Some(id)),
+            Ok(id) => {
+                if let (Some(command), Some(tab)) = (command, self.tab(id)) {
+                    tab.terminal.write(format!("{command}\r").into_bytes());
+                }
+                self.show_tab(client, Some(id));
+            }
             Err(err) => {
                 let message = format!("could not start {}: {err}", self.agent.0);
                 if let Some(view) = self.views.get_mut(&client) {
@@ -930,7 +937,13 @@ impl App {
         };
         // In the agents list, to the agent, to type to it.
         if let (MAIN, Some(Shown::Agents(agents))) = (view.focus, &view.shown) {
-            let id = agents.tab(view.windows[MAIN].row);
+            let row = view.windows[MAIN].row;
+            if let Some(name) = agents.start(row) {
+                let line = format!("tabnew {name}");
+                self.run(client, &line);
+                return;
+            }
+            let id = agents.tab(row);
             if id.is_some() {
                 self.show_tab(client, id);
             }
@@ -1339,8 +1352,9 @@ impl App {
                 None
             }
             "agents" => {
+                let starts = agents::installed(&self.config.agents);
                 if let Some(view) = self.views.get_mut(&client) {
-                    let agents = Agents::of(&self.tabs);
+                    let agents = Agents::of(&self.tabs, Some(starts));
                     let row = shown_tab.map_or(0, |id| agents.row_of(id));
                     show(view, Shown::Agents(agents), row);
                 }
@@ -1362,21 +1376,37 @@ impl App {
                     false => Some(format!("Not a commit: {name}")),
                 }
             }
-            "worktree" => match git::worktree(&here, rest.trim()) {
-                Ok(dir) => {
-                    self.open(client, dir);
-                    None
-                }
-                Err(err) => Some(err),
-            },
-            "tabnew" => {
-                let cwd = folder(&here, rest.trim());
-                match cwd.is_dir() {
-                    true => {
-                        self.open(client, cwd);
+            // `:worktree branch [Agent]`
+            "worktree" => {
+                let (branch, agent) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+                match (self.agent_named(agent.trim()), git::worktree(&here, branch)) {
+                    (Err(err), _) | (_, Err(err)) => Some(err),
+                    (Ok(command), Ok(dir)) => {
+                        self.open(client, dir, command.as_deref());
                         None
                     }
-                    false => Some(format!("no such folder: {}", cwd.display())),
+                }
+            }
+            // `:tabnew [Agent] [dir]`
+            "tabnew" => {
+                let rest = rest.trim();
+                let (first, after) = rest.split_once(' ').unwrap_or((rest, ""));
+                // An agent's name starts with a capital, as a command of
+                // your own does; a folder may too.
+                let capital = first.starts_with(|c: char| c.is_ascii_uppercase());
+                let (command, dir) = match self.agent_named(if capital { first } else { "" }) {
+                    Ok(Some(command)) => (Ok(Some(command)), after.trim()),
+                    Err(err) if !folder(&here, rest).is_dir() => (Err(err), ""),
+                    _ => (Ok(None), rest),
+                };
+                let cwd = folder(&here, dir);
+                match (command, cwd.is_dir()) {
+                    (Err(err), _) => Some(err),
+                    (Ok(command), true) => {
+                        self.open(client, cwd, command.as_deref());
+                        None
+                    }
+                    (_, false) => Some(format!("no such folder: {}", cwd.display())),
                 }
             }
             _ => match word.parse::<usize>() {
@@ -1426,12 +1456,30 @@ impl App {
         Action::Redraw
     }
 
+    /// The command of the agent `name`, if a name is given: an error for a
+    /// name that is an agent's yet not installed, or no agent's.
+    fn agent_named(&self, name: &str) -> Result<Option<String>, String> {
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let installed = agents::installed(&self.config.agents);
+        if let Some((_, command)) = installed.iter().find(|(known, _)| known == name) {
+            return Ok(Some(command.clone()));
+        }
+        Err(
+            match agents::KNOWN.iter().find(|(known, _)| *known == name) {
+                Some((_, command)) => format!("{name} is not installed: no {command} on the PATH"),
+                None => format!("Not an agent: {name}; :agents lists them"),
+            },
+        )
+    }
+
     /// Take the agents list again where it is shown. Whether it was.
     fn list_agents(&mut self) -> bool {
         let mut shown = false;
         for view in self.views.values_mut() {
             if let Some(Shown::Agents(agents)) = &mut view.shown {
-                *agents = Agents::of(&self.tabs);
+                agents.again(&self.tabs);
                 shown = true;
             }
         }
@@ -1696,7 +1744,7 @@ impl App {
             self.views.len(),
             self.tabs.len()
         );
-        let agents = Agents::of(&self.tabs);
+        let agents = Agents::of(&self.tabs, None);
         for row in 1..agents.line_count() {
             text.push_str(&format!("\n {}", agents.line_text(row)));
         }
@@ -2421,6 +2469,55 @@ mod tests {
         // [w goes the other way.
         keys(&mut app, 0, "^N[w");
         assert_eq!(shown(&app, 0), Some(second));
+    }
+
+    #[test]
+    fn tabnew_starts_an_agent_by_name_and_agents_lists_those_installed() {
+        let root = fixture("app-start");
+        let mut app = app_in(&root);
+        app.set_config(crate::config::with(
+            "[agents]\nEcho = \"echo started\"\nCodex = \"\"",
+        ));
+        let message = |app: &App| view(app, 0).message.clone();
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "tabnew Echo b");
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tabs[1].cwd, root.join("b"));
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "tabnew Codex");
+        assert_eq!(
+            message(&app).as_deref(),
+            Some("Codex is not installed: no codex on the PATH")
+        );
+        command(&mut app, 0, "tabnew Nope");
+        assert_eq!(
+            message(&app).as_deref(),
+            Some("Not an agent: Nope; :agents lists them")
+        );
+        command(&mut app, 0, "tabnew nope");
+        assert!(message(&app).unwrap().starts_with("no such folder"));
+        assert_eq!(app.tabs.len(), 2);
+        // Below the tabs, the agents to start; Enter starts one.
+        command(&mut app, 0, "agents");
+        let rows: Vec<String> = {
+            let buffer = view(&app, 0).buffer(None, MAIN).unwrap();
+            (0..buffer.line_count())
+                .map(|row| buffer.line_text(row))
+                .collect()
+        };
+        let at = rows
+            .iter()
+            .position(|row| row.contains("echo started"))
+            .unwrap();
+        let heading = rows
+            .iter()
+            .position(|row| row == "start one: :tabnew <name>");
+        assert!(heading.is_some_and(|heading| heading < at));
+        assert!(!rows.iter().any(|row| row.ends_with(" codex")));
+        keys(&mut app, 0, &format!("{at}G\n"));
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(shown(&app, 0), Some(app.tabs[2].id));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

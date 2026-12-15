@@ -263,6 +263,33 @@ async fn the_agent_keeps_running_after_its_window_detaches() {
 }
 
 #[tokio::test]
+async fn tabnew_with_an_agent_types_its_command_to_the_new_shell() {
+    let socket = socket("start");
+    let mut server = Server::start(&socket, "exec sh -i");
+    // The config is read again on the server's half-second tick.
+    let config = socket.parent().unwrap().join("vilu2");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[agents]\nHello = \"echo hel''lo from the agent\"\n",
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let mut window = attach(&socket, 70, 16).await;
+    press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
+    press(&mut window, KeyCode::Char('N'), KeyModifiers::SHIFT).await;
+    type_text(&mut window, ":tabnew Hello").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    // What the shell said, not what was typed to it.
+    frames_until(&mut window, "hello from the agent").await;
+    assert!(text(&run(&socket, &["ls"])).contains("2 tab(s)"));
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
 async fn q_closes_a_tab_only_when_its_shell_is_at_its_prompt() {
     let socket = socket("quit");
     let mut server = Server::start(&socket, "exec sh -i");

@@ -78,6 +78,9 @@ pub struct Config {
     pub window_key: KeyEvent,
     /// Text for the program, by the name of the command that types it.
     pub prompts: HashMap<String, String>,
+    /// Agents by the name `:tabnew` takes, and the command that starts
+    /// each; "" takes a known one away.
+    pub agents: HashMap<String, String>,
 }
 
 /// A config as it is written: the built-in one, or the user's file.
@@ -93,6 +96,8 @@ struct Written {
     terminal: HashMap<String, String>,
     #[serde(default)]
     prompts: HashMap<String, String>,
+    #[serde(default)]
+    agents: HashMap<String, String>,
 }
 
 impl Default for Config {
@@ -103,6 +108,7 @@ impl Default for Config {
             terminal: Keymap::new(),
             window_key: ctrl_w(),
             prompts: HashMap::new(),
+            agents: HashMap::new(),
         };
         let built_in = config.add(include_str!("keys.toml"));
         built_in.expect("the built-in keys are well written");
@@ -130,15 +136,17 @@ impl Config {
                 }
             }
         }
-        if let Some(name) = written
-            .prompts
-            .keys()
-            .find(|name| !name.starts_with(|c: char| c.is_ascii_uppercase()))
-        {
-            return Err(format!(
-                "prompt {name}: a name starts with a capital letter"
-            ));
+        for (what, names) in [("prompt", &written.prompts), ("agent", &written.agents)] {
+            if let Some(name) = names
+                .keys()
+                .find(|name| !name.starts_with(|c: char| c.is_ascii_uppercase()))
+            {
+                return Err(format!(
+                    "{what} {name}: a name starts with a capital letter"
+                ));
+            }
         }
+        self.agents.extend(written.agents);
         self.prompts.extend(written.prompts);
         // The window key of TERMINAL mode moves as one, wherever it is in
         // the keys bound: `<C-w><C-w>` becomes `<C-a><C-a>`.

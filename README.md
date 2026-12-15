@@ -14,7 +14,8 @@ changed. **Point** at a line, and ask.
 
 - **Any agent, in its own interface.** Each tab is a real terminal running
   your shell: start Claude Code, Codex, or anything else in it, as you would
-  anywhere. Nothing in vilu2 is tied to one agent.
+  anywhere, or let `:tabnew Claude` type it for you. When the agent quits,
+  you're at your prompt. Nothing in vilu2 is tied to one agent.
 - **No agent waits unnoticed.** A tab shows a turning mark while its agent
   works, and turns amber when it waits for you or finishes while you look
   elsewhere. The bell goes on to your own terminal too.
@@ -104,8 +105,8 @@ TERMINAL mode the cursor is a block, as in vim.
 | `Enter` `-`             | open what's under the cursor; up a folder         |
 | `V` `y` `p`             | pick lines, yank them, put them in the prompt     |
 | `Ctrl-o`                | back from a file or diff to the tab's program     |
-| `:tabnew [dir]`         | new tab, here or in `dir`                         |
-| `:worktree branch`      | new tab in a git worktree on `branch`             |
+| `:tabnew [Agent] [dir]` | new tab, here or in `dir`, starting `Agent`       |
+| `:worktree branch [Agent]` | new tab in a git worktree on `branch`          |
 | `:files` `:changes`     | switch the side column                            |
 | `:changes HEAD~1`       | compare with that commit; `:changes` to go back   |
 | `:42`                   | go to line 42; in a diff, the file's line 42      |
@@ -161,6 +162,11 @@ use Bash", or Codex's last message. Words after the state are taken too:
 agent is doing, for how long, and what it said; `Enter` goes to it, and `]w`
 goes to the next one that needs you, `[w` to the one before. `vilu2 ls` says the same.
 
+Below the tabs, `:agents` lists the agents installed, found on your PATH:
+Claude Code (`Claude`), Codex, Gemini, Copilot, Cursor (`cursor-agent`) and
+OpenCode. `Enter` on one starts it in a new tab, as `:tabnew Claude` does:
+the tab's shell is given the command, as if you had typed it.
+
 A program that rings the bell, or sends a notification (OSC 9, 777 or 99),
 while you look elsewhere turns its tab amber too.
 
@@ -185,10 +191,15 @@ termwinkey = "<C-a>"
 
 [prompts]                     # text a command types to the program, then Enter
 Review = "Review the uncommitted changes and list anything risky."
+
+[agents]                      # what `:tabnew Name` starts
+Claude = "claude --model opus"  # change one's command
+Copilot = ""                  # take one away
+Mine = "my-agent --fast"     # add one; always listed
 ```
 
 Keys are written as in vim: `<C-x>`, `<CR>`, `<Esc>`, `<Space>`, `<Tab>`.
-A prompt's name starts with a capital letter, as a command of your own does
+A prompt's or an agent's name starts with a capital letter, as a command of your own does
 in vim. Give keys under `[terminal]` a Ctrl key, as they are taken from what you
 type. A mistake in the file is shown on the bottom row, and the keys stay
 as they were.
@@ -208,7 +219,7 @@ src/
   app.rs             the tabs and what each client sees; keys in, actions out
   config.rs          the keys, from keys.toml and your config file
   hooks.rs           install-hooks: agents' hooks set to say their state
-  agents.rs          :agents, the list of every tab's agent
+  agents.rs          :agents, every tab's agent and the agents installed
   agent.rs           what a new tab runs: your shell
   state.rs           the tabs saved between runs
   git.rs             what git says about a repository

@@ -1,7 +1,15 @@
 //! `:agents`: every tab, what its agent is doing, since when, and what it
 //! said, as a buffer in the main window. Taken again while it is shown.
+//! Below the tabs, the agents installed, to start one in a new tab.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    env,
+    ffi::OsStr,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use ratatui::{
     buffer::Buffer,
@@ -18,8 +26,63 @@ use crate::{
 /// Longest a tab's name is shown, as on the tab row.
 const NAME: usize = 24;
 
+/// Coding agents that run in a terminal: the name `:tabnew` takes, and the
+/// command that starts each.
+pub const KNOWN: &[(&str, &str)] = &[
+    ("Claude", "claude"),
+    ("Codex", "codex"),
+    ("Gemini", "gemini"),
+    ("Copilot", "copilot"),
+    ("Cursor", "cursor-agent"),
+    ("OpenCode", "opencode"),
+];
+
+/// An agent there is to start: its name, and its command.
+pub type Start = (String, String);
+
+/// The agents installed: those known whose command is on the PATH, in the
+/// order above, then those the config names. The config's word wins, and
+/// "" takes a known one away.
+pub fn installed(config: &HashMap<String, String>) -> Vec<Start> {
+    installed_in(&env::var_os("PATH").unwrap_or_default(), config)
+}
+
+/// As `installed`, with `path` for the PATH.
+fn installed_in(path: &OsStr, config: &HashMap<String, String>) -> Vec<Start> {
+    let on_path = |command: &str| {
+        let program = command.split_whitespace().next().unwrap_or_default();
+        !program.is_empty() && env::split_paths(path).any(|dir| runs(&dir.join(program)))
+    };
+    let mut starts: Vec<Start> = KNOWN
+        .iter()
+        .filter_map(|&(name, command)| match config.get(name) {
+            Some(written) => Some((name, written.as_str())),
+            None => on_path(command).then_some((name, command)),
+        })
+        .filter(|(_, command)| !command.is_empty())
+        .map(|(name, command)| (name.to_string(), command.to_string()))
+        .collect();
+    let mut more: Vec<Start> = config
+        .iter()
+        .filter(|(name, command)| !command.is_empty() && !KNOWN.iter().any(|k| k.0 == *name))
+        .map(|(name, command)| (name.clone(), command.clone()))
+        .collect();
+    more.sort();
+    starts.extend(more);
+    starts
+}
+
+/// Whether `file` is a program to run.
+fn runs(file: &Path) -> bool {
+    file.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
 pub struct Agents {
     rows: Vec<Row>,
+    /// The agents there are to start, listed below the tabs; `None` lists
+    /// none, as `vilu2 ls` does.
+    starts: Option<Vec<Start>>,
 }
 
 struct Row {
@@ -34,7 +97,7 @@ struct Row {
 
 impl Agents {
     /// The list as the tabs are now.
-    pub fn of(tabs: &[Tab]) -> Agents {
+    pub fn of(tabs: &[Tab], starts: Option<Vec<Start>>) -> Agents {
         let now = Instant::now();
         let rows = tabs.iter().enumerate().map(|(at, tab)| {
             let state = state(tab);
@@ -53,12 +116,25 @@ impl Agents {
         });
         Agents {
             rows: rows.collect(),
+            starts,
         }
+    }
+
+    /// The same list, with the tabs as they are now.
+    pub fn again(&mut self, tabs: &[Tab]) {
+        *self = Agents::of(tabs, self.starts.take());
     }
 
     /// The tab on a row, which follows the heading.
     pub fn tab(&self, row: usize) -> Option<usize> {
         Some(self.rows.get(row.checked_sub(1)?)?.tab)
+    }
+
+    /// The name of the agent to start on a row, below the tabs, a blank
+    /// row and a heading.
+    pub fn start(&self, row: usize) -> Option<&str> {
+        let at = row.checked_sub(self.rows.len() + 3)?;
+        Some(&self.starts.as_ref()?.get(at)?.0)
     }
 
     /// The row of tab `id`.
@@ -70,17 +146,35 @@ impl Agents {
     }
 
     pub fn line_count(&self) -> usize {
-        1 + self.rows.len()
+        let starts = match &self.starts {
+            None => 0,
+            // A blank row, a heading, and one row each, or one saying none.
+            Some(starts) => 2 + starts.len().max(1),
+        };
+        1 + self.rows.len() + starts
     }
 
     pub fn line_text(&self, row: usize) -> String {
         if row == 0 {
             return "agents".into();
         }
-        let Some(row) = self.rows.get(row - 1) else {
+        if let Some(row) = self.rows.get(row - 1) {
+            return self.pieces(row).concat().trim_end().to_string();
+        }
+        let Some(starts) = &self.starts else {
             return String::new();
         };
-        self.pieces(row).concat().trim_end().to_string()
+        match row - self.rows.len() {
+            2 => "start one: :tabnew <name>".into(),
+            3 if starts.is_empty() => "none found on the PATH; name one under [agents]".into(),
+            at => match starts.get(at.wrapping_sub(3)) {
+                Some((name, command)) => {
+                    let width = starts.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+                    format!("   {name:<width$}  {command}")
+                }
+                None => String::new(),
+            },
+        }
     }
 
     /// A row in columns, the names as wide as the widest.
@@ -99,7 +193,20 @@ impl Agents {
         let bold = Style::new().add_modifier(Modifier::BOLD);
         for (y, at) in (0..area.height).zip(top..self.line_count()) {
             let line = match at.checked_sub(1).and_then(|at| self.rows.get(at)) {
-                None => Line::styled(self.line_text(at), bold),
+                None if at == 0 || at == self.rows.len() + 2 => {
+                    Line::styled(self.line_text(at), bold)
+                }
+                None => match self.start(at) {
+                    Some(name) => {
+                        let text = self.line_text(at);
+                        let (left, command) = text.split_at(3 + name.len());
+                        Line::from(vec![
+                            Span::styled(left.to_string(), bold.fg(ACTIVE_TAB)),
+                            Span::styled(command.to_string(), Style::new().fg(INACTIVE_TAB)),
+                        ])
+                    }
+                    None => Line::styled(self.line_text(at), Style::new().fg(DIVIDER)),
+                },
                 Some(row) => {
                     let color = match row.state {
                         "working" => ACTIVE_TAB,
@@ -143,6 +250,35 @@ pub fn age(time: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agents_installed_are_those_on_the_path_as_the_config_says() {
+        let dir = env::temp_dir().join(format!("vilu2-agents-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (program, mode) in [("codex", 0o755), ("claude", 0o755), ("gemini", 0o644)] {
+            let file = dir.join(program);
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let names = |config: &[(&str, &str)]| {
+            let config = config.iter().map(|(a, b)| (a.to_string(), b.to_string()));
+            installed_in(dir.as_os_str(), &config.collect())
+                .into_iter()
+                .map(|(name, command)| format!("{name}={command}"))
+                .collect::<Vec<_>>()
+        };
+        // In the known order; a file that cannot run is not a program.
+        assert_eq!(names(&[]), ["Claude=claude", "Codex=codex"]);
+        assert_eq!(
+            names(&[
+                ("Codex", ""),
+                ("Claude", "claude --model opus"),
+                ("Mine", "mine")
+            ]),
+            ["Claude=claude --model opus", "Mine=mine"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn an_age_is_said_in_one_unit() {
