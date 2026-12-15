@@ -73,12 +73,8 @@ to the agent.
 
 ## Agents
 
-A tab learns its agent's state from the terminal progress bar (OSC 9;4), or
-from hooks running `vilu set-state working|waiting|done [message]`.
-`install-hooks claude` adds them to `~/.claude/settings.json`;
-`install-hooks codex` sets `notify` in `~/.codex/config.toml`. Outside vilu
-they do nothing. A bell or notification in a background tab turns it amber
-too.
+`vilu install-hooks claude` (or `codex`) lets a tab know when its agent is
+working, waiting for you, or done.
 
 ## Config
 
@@ -105,20 +101,11 @@ Copilot = ""                  # hide
 Mine = "my-agent --fast"
 ```
 
-## How it works
-
-Like tmux: a server holds the tabs and draws; `vilu` is a thin client. On
-restart, tabs reopen in their folders with a fresh shell; restart the agent
-yourself (`claude --continue`). Release: push a tag matching `Cargo.toml`'s
-version.
-
 ## Built with
 
 [ratatui](https://ratatui.rs), [alacritty_terminal](https://crates.io/crates/alacritty_terminal),
 [syntect](https://crates.io/crates/syntect) and [notify](https://crates.io/crates/notify).
-Inspired by [herdr](https://github.com/ogulcancelik/herdr). Completely vibe
-coded, by someone who lived in vim for years and stopped opening it when the
-agents arrived.
+Inspired by [herdr](https://github.com/ogulcancelik/herdr).
 
 ## License
 
