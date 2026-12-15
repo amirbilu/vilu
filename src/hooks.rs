@@ -1,6 +1,7 @@
-//! `vilu install-hooks`: an agent's hooks, set to say what it is doing
-//! with `vilu set-state`. Each install adds what is missing and leaves the
-//! rest of the file as it was; a second does nothing.
+//! `vilu hooks install|uninstall`: an agent's hooks, set to say what it is
+//! doing with `vilu hook`. Each install adds what is missing and leaves the
+//! rest of the file as it was; a second does nothing. Uninstalling takes
+//! out vilu's, and only vilu's.
 
 use std::{
     env, fs, io,
@@ -81,12 +82,74 @@ pub fn install(agent: Option<&str>) -> Result {
             );
             return Ok(());
         }
-        _ => return Err("install-hooks claude, codex or opencode".into()),
+        _ => return Err("hooks install claude, codex or opencode".into()),
     }
     if !on_path() {
         println!("vilu: the hooks run `vilu`, which is not on your PATH yet");
     }
     Ok(())
+}
+
+/// Take vilu's hooks out of `agent`'s files, saying what was done.
+pub fn uninstall(agent: Option<&str>) -> Result {
+    let files = match agent {
+        Some("claude") => vec![home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json")],
+        Some("codex") => {
+            let dir = home("CODEX_HOME", ".codex")?;
+            let config = dir.join("config.toml");
+            if let Some(text) = without_notify(&read(&config)?) {
+                write(&config, &text)?;
+                println!("vilu: notify taken out of {}", config.display());
+            }
+            vec![dir.join("hooks.json")]
+        }
+        Some("opencode") => {
+            println!("vilu: opencode has no hooks of vilu's");
+            return Ok(());
+        }
+        _ => return Err("hooks uninstall claude, codex or opencode".into()),
+    };
+    for file in files {
+        match unhooked(&read(&file)?)? {
+            Some(text) => {
+                write(&file, &text)?;
+                println!("vilu: hooks taken out of {}", file.display());
+            }
+            None => println!("vilu: no hooks of vilu's in {}", file.display()),
+        }
+    }
+    Ok(())
+}
+
+/// Whether a hook's command is vilu's, by any name it has had.
+fn is_ours(command: &str) -> bool {
+    command.contains(COMMAND) || OLD.iter().any(|old| command.contains(old.trim_end()))
+}
+
+/// An agent's JSON without vilu's hooks, or `None` with none there. A group
+/// left with no hooks goes, and an event left with no groups.
+fn unhooked(text: &str) -> Result<Option<String>> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut settings: Value = serde_json::from_str(text).map_err(|err| format!("hooks: {err}"))?;
+    let Some(hooks) = settings["hooks"].as_object_mut() else {
+        return Ok(None);
+    };
+    let mut changed = false;
+    for groups in hooks.values_mut().filter_map(Value::as_array_mut) {
+        for group in groups.iter_mut() {
+            if let Some(list) = group["hooks"].as_array_mut() {
+                let before = list.len();
+                list.retain(|hook| !hook["command"].as_str().is_some_and(is_ours));
+                changed |= list.len() != before;
+            }
+        }
+        groups.retain(|group| !group["hooks"].as_array().is_some_and(Vec::is_empty));
+    }
+    hooks.retain(|_, groups| !groups.as_array().is_some_and(Vec::is_empty));
+    let text = serde_json::to_string_pretty(&settings)? + "\n";
+    Ok(changed.then_some(text))
 }
 
 /// Write `file` anew if there is something new for it, and say which.
@@ -231,6 +294,21 @@ mod tests {
         assert!(codex.contains("\"vilu hook codex waiting\""));
         assert!(hooks("[1]", "claude", &CLAUDE).is_err());
         assert!(hooks("{nope", "claude", &CLAUDE).is_err());
+    }
+
+    #[test]
+    fn uninstalling_takes_out_vilus_hooks_and_only_those() {
+        let mine = r#"{"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}"#;
+        let installed = hooks(mine, "claude", &CLAUDE).unwrap().unwrap();
+        let old = installed.replace("vilu hook claude start", "vilu set-state working");
+        let text = unhooked(&old).unwrap().unwrap();
+        let settings: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(settings["model"], "opus");
+        let hooks = settings["hooks"].as_object().unwrap();
+        assert_eq!(hooks.keys().collect::<Vec<_>>(), ["Stop"]);
+        assert_eq!(hooks["Stop"][0]["hooks"][0]["command"], "say done");
+        assert_eq!(unhooked(&text).unwrap(), None);
+        assert_eq!(unhooked("").unwrap(), None);
     }
 
     #[test]

@@ -57,6 +57,11 @@ pub enum ToServer {
     /// `vilu tab wait`: what a tab's agent is doing, and what it said, as
     /// [`ToClient::Text`]: the state, a tab, and the words.
     TabState { tab: String },
+    /// `vilu tab new`: a tab in `dir`, starting the agent named, if one is.
+    /// Answered with its number.
+    TabNew { agent: String, dir: PathBuf },
+    /// `vilu tab close`: as `:q`, or as `:q!` with `force`.
+    TabClose { tab: String, force: bool },
 }
 
 /// What the server says to a client.

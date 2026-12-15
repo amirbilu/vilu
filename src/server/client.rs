@@ -104,7 +104,30 @@ pub fn tab(args: &[String]) -> Result {
             .map(|_| ())
         }
         (Some("wait"), Some(tab)) => wait(tab),
-        _ => Err("tab list, tab send <tab> <text>, or tab wait <tab>".into()),
+        (Some("new"), _) => {
+            // `[Agent] [dir]`: an agent's name starts with a capital.
+            let rest = &args[1..];
+            let (agent, dir) = match rest.first() {
+                Some(first) if first.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                    (first.clone(), rest.get(1))
+                }
+                _ => (String::new(), rest.first()),
+            };
+            let here = env::current_dir()?;
+            let dir = dir.map_or(here.clone(), |dir| here.join(dir));
+            let dir = dir.canonicalize().unwrap_or(dir);
+            println!("{}", ask(ToServer::TabNew { agent, dir })?);
+            Ok(())
+        }
+        (Some("close"), Some(tab)) => {
+            let force = args[2..].iter().any(|arg| arg == "-f" || arg == "--force");
+            ask(ToServer::TabClose {
+                tab: tab.clone(),
+                force,
+            })
+            .map(|_| ())
+        }
+        _ => Err("tab new|send|wait|close|list; vilu --help says how".into()),
     }
 }
 

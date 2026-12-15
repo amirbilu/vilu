@@ -23,9 +23,14 @@ mod watch;
 /// What every role returns: done, or why not.
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// `vilu install-hooks claude|codex`.
-pub fn install_hooks(agent: Option<&str>) -> Result {
-    hooks::install(agent)
+/// `vilu hooks install|uninstall <agent>`.
+pub fn hooks(args: &[String]) -> Result {
+    let agent = args.get(1).map(String::as_str);
+    match args.first().map(String::as_str) {
+        Some("install") => hooks::install(agent),
+        Some("uninstall") => hooks::uninstall(agent),
+        _ => Err("hooks install <agent>, or hooks uninstall <agent>".into()),
+    }
 }
 
 /// The argument the client starts the server with. Not for typing.

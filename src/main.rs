@@ -2,11 +2,10 @@
 //!
 //! One binary, run as a window onto the server or as the server itself.
 //!
-//!   vilu               attach, starting the server if it isn't running
-//!   vilu ls            whether the server runs, and its windows
-//!   vilu kill          stop the server and every tab in it
-//!   vilu set-state S   from an agent's hooks: working, waiting or done
-//!   vilu install-hooks A   set claude's or codex's hooks to set-state
+//! What people type is in USAGE. What agents' hooks run is not:
+//!
+//!   vilu hook A S      from agent A's hooks: its state S, and its session
+//!   vilu set-state S   as hooks installed before 0.7.1 run it
 
 use std::{env, process::ExitCode};
 
@@ -15,15 +14,23 @@ use vilu::{SERVE, server};
 const USAGE: &str = "\
 vilu: a vim-inspired agent multiplexer
 
-  vilu                         attach, starting the server if needed
-  vilu ls                      the tabs, and what each agent is doing
-  vilu tab send <tab> <text>   type text to a tab's agent, and Enter
-  vilu tab wait <tab>          until its agent is done; 2 if it waits for you
-  vilu kill                    stop the server and every agent
-  vilu install-hooks claude    let tabs know when Claude Code waits or is done
-  vilu install-hooks codex     the same for Codex
+  vilu                           attach, starting the server if needed
+  vilu ls                        the tabs, and what each agent is doing
+  vilu kill                      stop the server and every agent
+
+  vilu tab new [Agent] [dir]     open a tab, here or in dir, starting Agent
+  vilu tab send <tab> <text>     type text to a tab's agent, and Enter
+  vilu tab wait <tab>            until its agent is done; 2 if it needs you
+  vilu tab close <tab>           close it, if nothing runs there; -f anyway
+  vilu tab list                  as vilu ls
+
+  vilu hooks install <agent>     claude or codex: tabs know what it does,
+                                 and it resumes after a reboot
+  vilu hooks uninstall <agent>
+
   vilu --version
 
+A tab is its number or its folder's name, as vilu ls shows.
 Inside, :help lists the keys and commands.
 ";
 
@@ -39,7 +46,9 @@ fn main() -> ExitCode {
         Some(SERVE) => server::serve::run(),
         Some("ls") => server::client::list(),
         Some("kill") => server::client::kill(),
-        Some("install-hooks") => vilu::install_hooks(args.get(1).map(String::as_str)),
+        Some("hooks") => vilu::hooks(&args[1..]),
+        // As 0.7.0 had it.
+        Some("install-hooks") => vilu::hooks(&[&["install".to_string()], &args[1..]].concat()),
         Some("set-state") => server::client::set_state(&args[1..]),
         Some("hook") => server::client::hook(&args[1..]),
         Some("tab") => server::client::tab(&args[1..]),

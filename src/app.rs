@@ -529,12 +529,7 @@ impl App {
         };
         match self.spawn(cwd, agent_size(view.size, view.side_open)) {
             Ok(id) => {
-                if let (Some((name, command)), Some(tab)) = (start, self.tabs.last_mut()) {
-                    let (command, session) = agents::begin(&name, &command);
-                    tab.terminal.write(format!("{command}\r").into_bytes());
-                    tab.session = session;
-                    tab.resuming = tab.session.is_some();
-                }
+                self.begin(start);
                 self.show_tab(client, Some(id));
             }
             Err(err) => {
@@ -543,6 +538,17 @@ impl App {
                     view.message = Some(message);
                 }
             }
+        }
+    }
+
+    /// Start an agent in the tab just opened: its command typed to the
+    /// shell, as you would.
+    fn begin(&mut self, start: Option<Start>) {
+        if let (Some((name, command)), Some(tab)) = (start, self.tabs.last_mut()) {
+            let (command, session) = agents::begin(&name, &command);
+            tab.terminal.write(format!("{command}\r").into_bytes());
+            tab.session = session;
+            tab.resuming = tab.session.is_some();
         }
     }
 
@@ -1949,6 +1955,40 @@ impl App {
         }
     }
 
+    /// `vilu tab new`: a tab in `dir`, starting `agent` if one is named, for
+    /// no client in particular. Its number.
+    pub fn tab_new(&mut self, agent: &str, dir: &Path) -> Result<String, String> {
+        let start = self.agent_named(agent)?;
+        if !dir.is_dir() {
+            return Err(format!("no such folder: {}", dir.display()));
+        }
+        // As big as a client's, if one is attached.
+        let size = self
+            .views
+            .values()
+            .next()
+            .map_or(agent_size(Size { cols: 80, rows: 24 }, true), |view| {
+                agent_size(view.size, view.side_open)
+            });
+        self.spawn(dir.to_path_buf(), size)
+            .map_err(|err| format!("could not start a tab: {err}"))?;
+        self.begin(start);
+        Ok(self.tabs.len().to_string())
+    }
+
+    /// `vilu tab close`: as `:q` on the tab, or `:q!` with `force`. The
+    /// last tab closed leaves the server, and its clients on the start
+    /// screen.
+    pub fn tab_close(&mut self, name: &str, force: bool) -> Result<String, String> {
+        let id = self.tab_named(name)?;
+        let busy = self.tab(id).is_some_and(|tab| tab.terminal.busy());
+        if busy && !force {
+            return Err(format!("tab {name} is still running; -f stops it"));
+        }
+        self.close(id);
+        Ok(String::new())
+    }
+
     /// `vilu tab send`: type `text` to tab `name`'s program and press Enter,
     /// as a prompt of the config's is. Not while its agent is at work: the
     /// text would land in the middle of it. Its agent is at work from now,
@@ -1974,7 +2014,7 @@ impl App {
         if !tab.hooked {
             return Err(format!(
                 "tab {name}'s agent has not said what it is doing; \
-                 vilu install-hooks claude, or codex"
+                 vilu hooks install claude, or codex"
             ));
         }
         let state = match tab.state {
@@ -2859,7 +2899,7 @@ mod tests {
         assert_eq!(app.tab_named("b"), Ok(second));
         assert!(app.tab_named("3").is_err() && app.tab_named("nope").is_err());
         // An agent that has not said what it does cannot be waited on.
-        assert!(app.tab_state("1").unwrap_err().contains("install-hooks"));
+        assert!(app.tab_state("1").unwrap_err().contains("hooks install"));
         app.set_state(first, State::Done, Some("All good".into()));
         assert_eq!(app.tab_state("1").unwrap(), "done\tAll good");
         // Sent to, it is at work at once; at work, it is not sent to again.
@@ -2868,6 +2908,14 @@ mod tests {
         assert!(app.send_to("1", "and this").unwrap_err().contains("wait"));
         app.set_state(first, State::Waiting, Some("Allow Bash?".into()));
         assert_eq!(app.tab_state("1").unwrap(), "waiting\tAllow Bash?");
+        // Opened and closed from outside, as a script would.
+        app.set_config(crate::config::with("[agents]\nEcho = \"echo\""));
+        assert_eq!(app.tab_new("Echo", &root.join("b/d")), Ok("3".into()));
+        assert_eq!(app.tabs[2].cwd, root.join("b/d"));
+        assert!(app.tab_new("Nope", &root).is_err());
+        assert!(app.tab_new("", &root.join("gone")).is_err());
+        assert_eq!(app.tab_close("d", false), Ok(String::new()));
+        assert_eq!(app.tabs.len(), 2);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

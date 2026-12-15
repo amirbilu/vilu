@@ -32,8 +32,8 @@ Then, for each agent you use:
 
 | Agent       | Setup                        | Tab shows working / waiting / done | Resumed after a reboot |
 | ----------- | ---------------------------- | ---------------------------------- | ---------------------- |
-| Claude Code | `vilu install-hooks claude`  | yes                                | yes                    |
-| Codex       | `vilu install-hooks codex`   | yes                                | yes                    |
+| Claude Code | `vilu hooks install claude`  | yes                                | yes                    |
+| Codex       | `vilu hooks install codex`   | yes                                | yes                    |
 | OpenCode    | none needed                  | no                                 | when started with `:tabnew OpenCode` |
 
 Codex asks you once to trust the new hooks.
@@ -47,8 +47,8 @@ Linux and macOS. Or `cargo install --locked --path .` in a clone.
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
   Option keys.
-- Uninstall: delete the binary, `~/.local/state/vilu`, and the `vilu hook`
-  entries in `~/.claude/settings.json` and `~/.codex/hooks.json`.
+- Uninstall: `vilu hooks uninstall claude` (and `codex`), then delete the
+  binary and `~/.local/state/vilu`.
 
 </details>
 
@@ -71,8 +71,10 @@ vilu kill     # stop everything
 Agents can be driven from a script, or from another agent:
 
 ```sh
+vilu tab new Codex ~/api                           # prints the new tab's number
 vilu tab send 2 "Review the uncommitted changes"   # tab 2, or its folder's name
 vilu tab wait 2    # until it's done, then its last message; exits 2 if it needs you
+vilu tab close 2   # -f if something still runs there
 ```
 
 Anything running as you can do this, as with `tmux send-keys`.
