@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tokio::net::UnixStream;
 use vilu2::server::{ToClient, ToServer, receive, send};
 
@@ -42,10 +43,12 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn start(socket: &Path) -> Server {
+    /// A server whose sessions run `agent`, a shell command line.
+    fn start(socket: &Path, agent: &str) -> Server {
         let child = Command::new(BINARY)
             .arg("__serve")
             .env("VILU2_SOCKET", socket)
+            .env("VILU2_AGENT", agent)
             .spawn()
             .unwrap();
         let start = Instant::now();
@@ -81,16 +84,63 @@ async fn attach(socket: &Path, cols: u16, rows: u16) -> UnixStream {
     window
 }
 
-/// Read frames until what has arrived holds `wanted`.
-async fn frames_until(window: &mut UnixStream, wanted: &str) {
-    let mut seen = String::new();
-    while !seen.contains(wanted) {
-        let message = tokio::time::timeout(Duration::from_secs(5), receive(window)).await;
-        match message.expect("no frame in time").unwrap() {
-            Some(ToClient::Frame(bytes)) => seen.push_str(&String::from_utf8_lossy(&bytes)),
-            other => panic!("expected a frame, got {other:?}"),
+/// The text in frames, without escape codes or spaces: a blank cell is
+/// skipped over with a cursor move rather than written.
+fn letters(frames: &str) -> String {
+    let mut out = String::new();
+    let mut chars = frames.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            // A CSI sequence ends at its first letter-like byte.
+            '\x1b' => {
+                if chars.next() == Some('[') {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+            }
+            c if !c.is_whitespace() => out.push(c),
+            _ => {}
         }
     }
+    out
+}
+
+/// Read frames until the text that has arrived holds `wanted`.
+async fn frames_until(window: &mut UnixStream, wanted: &str) {
+    let mut seen = String::new();
+    while !letters(&seen).contains(&letters(wanted)) {
+        let message = tokio::time::timeout(Duration::from_secs(5), receive(window)).await;
+        let Ok(message) = message else {
+            panic!("no {wanted:?} in time, having seen {seen:?}");
+        };
+        match message.unwrap() {
+            Some(ToClient::Frame(bytes)) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+            other => panic!("expected a frame, got {other:?}, having seen {seen:?}"),
+        }
+    }
+}
+
+async fn press(window: &mut UnixStream, code: KeyCode, modifiers: KeyModifiers) {
+    let key = Event::Key(KeyEvent::new(code, modifiers));
+    send(window, &ToServer::Event(key)).await.unwrap();
+}
+
+async fn type_text(window: &mut UnixStream, text: &str) {
+    for c in text.chars() {
+        press(window, KeyCode::Char(c), KeyModifiers::NONE).await;
+    }
+}
+
+/// The last message before the server closes the window's socket.
+async fn last_message(window: &mut UnixStream) -> Option<ToClient> {
+    let mut last = None;
+    while let Ok(Some(message)) = receive::<ToClient>(window).await {
+        last = Some(message);
+    }
+    last
 }
 
 #[tokio::test]
@@ -105,28 +155,25 @@ async fn a_window_attaches_hears_reports_and_is_told_when_the_server_stops() {
             .success()
     );
 
-    let mut server = Server::start(&socket);
-    assert!(text(&run(&socket, &["ls"])).contains("0 window(s) attached"));
+    let mut server = Server::start(&socket, "echo ready; cat");
+    assert!(text(&run(&socket, &["ls"])).contains("0 window(s) attached, no agent"));
 
+    // The first window starts the agent.
     let mut window = attach(&socket, 70, 16).await;
-    frames_until(&mut window, "vilu2").await;
-    assert!(text(&run(&socket, &["ls"])).contains("1 window(s) attached"));
+    frames_until(&mut window, "ready").await;
+    assert!(text(&run(&socket, &["ls"])).contains("1 window(s) attached, an agent running"));
 
     assert!(
         run(&socket, &["report", "--state", "working"])
             .status
             .success()
     );
-    frames_until(&mut window, "--state working").await;
 
     // A second server finds the first and leaves.
     assert!(text(&run(&socket, &["__serve"])).contains("already running"));
 
     assert!(run(&socket, &["kill"]).status.success());
-    let mut last = None;
-    while let Ok(Some(message)) = receive::<ToClient>(&mut window).await {
-        last = Some(message);
-    }
+    let last = last_message(&mut window).await;
     assert_eq!(last, Some(ToClient::Bye("the server stopped".into())));
     assert!(server.exits(), "the server did not stop");
     assert!(!socket.exists());
@@ -135,14 +182,65 @@ async fn a_window_attaches_hears_reports_and_is_told_when_the_server_stops() {
 }
 
 #[tokio::test]
-async fn a_window_that_resizes_is_drawn_again_at_its_new_size() {
+async fn the_agent_takes_the_size_of_the_window() {
     let socket = socket("resize");
-    let mut server = Server::start(&socket);
+    // It says its size when it starts, and each time it changes.
+    let agent = "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done";
+    let mut server = Server::start(&socket, agent);
     let mut window = attach(&socket, 70, 16).await;
-    frames_until(&mut window, "70×16").await;
-    let resize = crossterm::event::Event::Resize(90, 20);
+    frames_until(&mut window, "16 70").await;
+    let resize = Event::Resize(90, 20);
     send(&mut window, &ToServer::Event(resize)).await.unwrap();
-    frames_until(&mut window, "90×20").await;
+    frames_until(&mut window, "20 90").await;
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
+async fn the_agent_keeps_running_after_its_window_detaches() {
+    let socket = socket("detach");
+    let mut server = Server::start(&socket, "cat");
+    let mut window = attach(&socket, 70, 16).await;
+    type_text(&mut window, "hello").await;
+    frames_until(&mut window, "hello").await;
+
+    // Ctrl-w is held for the key after it; d detaches.
+    press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
+    press(&mut window, KeyCode::Char('d'), KeyModifiers::NONE).await;
+    assert_eq!(
+        last_message(&mut window).await,
+        Some(ToClient::Bye("detached".into()))
+    );
+    assert!(text(&run(&socket, &["ls"])).contains("0 window(s) attached, an agent running"));
+
+    // A new window finds the agent's screen as it was, and it still listens.
+    let mut window = attach(&socket, 70, 16).await;
+    frames_until(&mut window, "hello").await;
+    type_text(&mut window, " again").await;
+    frames_until(&mut window, "again").await;
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
+async fn an_agent_that_exits_leaves_a_window_that_can_start_another() {
+    let socket = socket("exit");
+    let mut server = Server::start(&socket, "read line; echo got $line; sleep 0.2");
+    let mut window = attach(&socket, 70, 16).await;
+    type_text(&mut window, "one").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    frames_until(&mut window, "got one").await;
+    frames_until(&mut window, "the agent exited").await;
+    assert!(text(&run(&socket, &["ls"])).contains("no agent running"));
+
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    type_text(&mut window, "two").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    frames_until(&mut window, "got two").await;
+
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());

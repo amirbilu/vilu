@@ -1,1 +1,414 @@
 //! The pseudo-terminal an agent runs in, and the screen it has drawn there.
+//!
+//! The agent writes escape codes as if it had a whole screen; an emulator in
+//! memory runs them on a grid of its own, and drawing copies that grid into
+//! an area of a window.
+
+use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
+
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener, WindowSize},
+    event_loop::{EventLoop, EventLoopSender, Msg},
+    grid::Dimensions,
+    index::{Column, Line},
+    sync::FairMutex,
+    term::{Config, TermMode, cell::Flags},
+    tty,
+    vte::ansi::{Color as TermColor, NamedColor},
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Position, Rect},
+    style::{Color, Modifier, Style},
+};
+use tokio::sync::mpsc;
+
+/// What every terminal says, tagged with the terminal's id: its screen
+/// changed, its program asks something, or its program ended.
+pub type Events = mpsc::UnboundedSender<(usize, Event)>;
+
+#[derive(Clone)]
+struct Proxy {
+    id: usize,
+    events: Events,
+}
+
+impl EventListener for Proxy {
+    fn send_event(&self, event: Event) {
+        let _ = self.events.send((self.id, event));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Size {
+    fn window(self) -> WindowSize {
+        WindowSize {
+            num_cols: self.cols,
+            num_lines: self.rows,
+            cell_width: 1,
+            cell_height: 1,
+        }
+    }
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.rows.into()
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows.into()
+    }
+
+    fn columns(&self) -> usize {
+        self.cols.into()
+    }
+}
+
+pub struct Terminal {
+    term: Arc<FairMutex<Term<Proxy>>>,
+    /// To the thread that reads and writes the pty. `None` for a terminal
+    /// with no program behind it, in tests.
+    sender: Option<EventLoopSender>,
+    size: Size,
+}
+
+impl Terminal {
+    /// Run `program` with `args` in a new terminal, in `cwd`. What it says
+    /// arrives on `events` under `id`.
+    pub fn spawn(
+        id: usize,
+        size: Size,
+        (program, args): (String, Vec<String>),
+        cwd: Option<PathBuf>,
+        events: Events,
+    ) -> io::Result<Terminal> {
+        let proxy = Proxy { id, events };
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(program, args)),
+            working_directory: cwd,
+            env: HashMap::from([
+                ("TERM".into(), "xterm-256color".into()),
+                ("COLORTERM".into(), "truecolor".into()),
+            ]),
+            ..tty::Options::default()
+        };
+        let pty = tty::new(&options, size.window(), 0)?;
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config::default(),
+            &size,
+            proxy.clone(),
+        )));
+        let event_loop = EventLoop::new(term.clone(), proxy, pty, false, false)?;
+        let sender = event_loop.channel();
+        event_loop.spawn();
+        Ok(Terminal {
+            term,
+            sender: Some(sender),
+            size,
+        })
+    }
+
+    /// A terminal showing `output`, with no program behind it.
+    #[cfg(test)]
+    pub fn showing(size: Size, output: &str) -> Terminal {
+        use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+        let proxy = Proxy {
+            id: 0,
+            events: mpsc::unbounded_channel().0,
+        };
+        let mut term = Term::new(Config::default(), &size, proxy);
+        Processor::<StdSyncHandler>::new().advance(&mut term, output.as_bytes());
+        Terminal {
+            term: Arc::new(FairMutex::new(term)),
+            sender: None,
+            size,
+        }
+    }
+
+    /// Bytes for the program, as if typed.
+    pub fn write(&self, bytes: Vec<u8>) {
+        if let Some(sender) = &self.sender
+            && !bytes.is_empty()
+        {
+            let _ = sender.send(Msg::Input(bytes.into()));
+        }
+    }
+
+    pub fn key(&self, key: KeyEvent) {
+        let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
+        self.write(encode(key, app_cursor));
+    }
+
+    /// Text pasted: marked as a paste for a program that asked for that, so
+    /// it isn't run line by line.
+    pub fn paste(&self, text: &str) {
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let bytes = match bracketed {
+            true => format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")),
+            false => text.replace("\r\n", "\r").replace('\n', "\r"),
+        };
+        self.write(bytes.into_bytes());
+    }
+
+    pub fn resize(&mut self, size: Size) {
+        if size == self.size || size.cols == 0 || size.rows == 0 {
+            return;
+        }
+        self.size = size;
+        self.term.lock().resize(size);
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Resize(size.window()));
+        }
+    }
+
+    /// Answer what the emulator says on the program's behalf, such as the
+    /// cursor position it was asked for. Whether the screen may have changed.
+    pub fn answer(&self, event: Event) -> bool {
+        match event {
+            Event::PtyWrite(text) => self.write(text.into_bytes()),
+            Event::ColorRequest(color, format) => {
+                // The real terminal's colors are not known here: say dark.
+                let level = if color == NamedColor::Foreground as usize {
+                    0xd0
+                } else {
+                    0
+                };
+                let rgb = alacritty_terminal::vte::ansi::Rgb {
+                    r: level,
+                    g: level,
+                    b: level,
+                };
+                self.write(format(rgb).into_bytes());
+            }
+            Event::TextAreaSizeRequest(format) => {
+                self.write(format(self.size.window()).into_bytes());
+            }
+            Event::Wakeup | Event::Title(_) | Event::ResetTitle => return true,
+            _ => {}
+        }
+        false
+    }
+
+    /// Copy the screen into `area`, from its top-left corner. Where the
+    /// terminal's own cursor is in `area`, if it shows one there.
+    pub fn draw(&self, buf: &mut Buffer, area: Rect) -> Option<Position> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = grid.columns().min(area.width.into());
+        let rows = grid.screen_lines().min(area.height.into());
+        let mut symbol = String::new();
+        for row in 0..rows {
+            let line = &grid[Line(row as i32)];
+            for col in 0..cols {
+                let cell = &line[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                symbol.clear();
+                symbol.push(cell.c);
+                symbol.extend(cell.zerowidth().into_iter().flatten());
+                buf[(area.x + col as u16, area.y + row as u16)]
+                    .set_symbol(&symbol)
+                    .set_style(style(cell.fg, cell.bg, cell.flags));
+            }
+        }
+        let point = grid.cursor.point;
+        let shown = term.mode().contains(TermMode::SHOW_CURSOR);
+        let (row, col) = (usize::try_from(point.line.0).ok()?, point.column.0);
+        (shown && row < rows && col < cols)
+            .then(|| Position::new(area.x + col as u16, area.y + row as u16))
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Shutdown);
+        }
+    }
+}
+
+fn style(fg: TermColor, bg: TermColor, flags: Flags) -> Style {
+    let mut style = Style::new().fg(color(fg)).bg(color(bg));
+    for (flag, modifier) in [
+        (Flags::BOLD, Modifier::BOLD),
+        (Flags::DIM, Modifier::DIM),
+        (Flags::ITALIC, Modifier::ITALIC),
+        (Flags::ALL_UNDERLINES, Modifier::UNDERLINED),
+        (Flags::INVERSE, Modifier::REVERSED),
+        (Flags::HIDDEN, Modifier::HIDDEN),
+        (Flags::STRIKEOUT, Modifier::CROSSED_OUT),
+    ] {
+        if flags.intersects(flag) {
+            style = style.add_modifier(modifier);
+        }
+    }
+    style
+}
+
+fn color(color: TermColor) -> Color {
+    match color {
+        TermColor::Spec(rgb) => Color::Rgb(rgb.r, rgb.g, rgb.b),
+        TermColor::Indexed(index) => Color::Indexed(index),
+        TermColor::Named(named) => match named {
+            NamedColor::Black | NamedColor::DimBlack => Color::Black,
+            NamedColor::Red | NamedColor::DimRed => Color::Red,
+            NamedColor::Green | NamedColor::DimGreen => Color::Green,
+            NamedColor::Yellow | NamedColor::DimYellow => Color::Yellow,
+            NamedColor::Blue | NamedColor::DimBlue => Color::Blue,
+            NamedColor::Magenta | NamedColor::DimMagenta => Color::Magenta,
+            NamedColor::Cyan | NamedColor::DimCyan => Color::Cyan,
+            NamedColor::White | NamedColor::DimWhite => Color::Gray,
+            NamedColor::BrightBlack => Color::DarkGray,
+            NamedColor::BrightRed => Color::LightRed,
+            NamedColor::BrightGreen => Color::LightGreen,
+            NamedColor::BrightYellow => Color::LightYellow,
+            NamedColor::BrightBlue => Color::LightBlue,
+            NamedColor::BrightMagenta => Color::LightMagenta,
+            NamedColor::BrightCyan => Color::LightCyan,
+            NamedColor::BrightWhite => Color::White,
+            // The real terminal's own default colors.
+            _ => Color::Reset,
+        },
+    }
+}
+
+/// The bytes a terminal sends its program for a key. `app_cursor` is the
+/// program's application-cursor-keys mode.
+fn encode(key: KeyEvent, app_cursor: bool) -> Vec<u8> {
+    let mods = key.modifiers;
+    let ctrl = mods.contains(KeyModifiers::CONTROL);
+    let alt = mods.contains(KeyModifiers::ALT);
+    // xterm's modifier parameter: 1 + shift(1) + alt(2) + ctrl(4).
+    let param = 1 + mods.contains(KeyModifiers::SHIFT) as u8 + 2 * alt as u8 + 4 * ctrl as u8;
+    match key.code {
+        KeyCode::Char(c) => {
+            let mut out = Vec::new();
+            if alt {
+                out.push(0x1b);
+            }
+            match ctrl.then(|| control_byte(c)).flatten() {
+                Some(byte) => out.push(byte),
+                None => out.extend(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+            out
+        }
+        KeyCode::Enter => prefixed(alt, b'\r'),
+        KeyCode::Tab => prefixed(alt, b'\t'),
+        KeyCode::BackTab => b"\x1b[Z".to_vec(),
+        KeyCode::Esc => prefixed(alt, 0x1b),
+        KeyCode::Backspace => prefixed(alt, if ctrl { 0x08 } else { 0x7f }),
+        KeyCode::Up => cursor_key(b'A', param, app_cursor),
+        KeyCode::Down => cursor_key(b'B', param, app_cursor),
+        KeyCode::Right => cursor_key(b'C', param, app_cursor),
+        KeyCode::Left => cursor_key(b'D', param, app_cursor),
+        KeyCode::Home => cursor_key(b'H', param, app_cursor),
+        KeyCode::End => cursor_key(b'F', param, app_cursor),
+        KeyCode::Insert => tilde_key(2, param),
+        KeyCode::Delete => tilde_key(3, param),
+        KeyCode::PageUp => tilde_key(5, param),
+        KeyCode::PageDown => tilde_key(6, param),
+        // F1 to F4 are sent like cursor keys in application mode.
+        KeyCode::F(n @ 1..=4) => cursor_key(b"PQRS"[usize::from(n) - 1], param, true),
+        KeyCode::F(n @ 5..=12) => {
+            tilde_key([15, 17, 18, 19, 20, 21, 23, 24][usize::from(n) - 5], param)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn control_byte(c: char) -> Option<u8> {
+    match c {
+        'a'..='z' => Some(c as u8 - b'a' + 1),
+        'A'..='Z' => Some(c as u8 - b'A' + 1),
+        ' ' | '@' | '2' => Some(0x00),
+        '[' | '3' => Some(0x1b),
+        '\\' | '4' => Some(0x1c),
+        ']' | '5' => Some(0x1d),
+        '^' | '6' => Some(0x1e),
+        '_' | '7' | '/' => Some(0x1f),
+        '?' | '8' => Some(0x7f),
+        _ => None,
+    }
+}
+
+fn prefixed(alt: bool, byte: u8) -> Vec<u8> {
+    if alt { vec![0x1b, byte] } else { vec![byte] }
+}
+
+fn cursor_key(letter: u8, param: u8, app_cursor: bool) -> Vec<u8> {
+    if param != 1 {
+        format!("\x1b[1;{param}{}", letter as char).into_bytes()
+    } else if app_cursor {
+        vec![0x1b, b'O', letter]
+    } else {
+        vec![0x1b, b'[', letter]
+    }
+}
+
+fn tilde_key(code: u8, param: u8) -> Vec<u8> {
+    if param == 1 {
+        format!("\x1b[{code}~").into_bytes()
+    } else {
+        format!("\x1b[{code};{param}~").into_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_screen_is_copied_with_its_colors_and_cursor() {
+        let size = Size { cols: 10, rows: 2 };
+        let terminal = Terminal::showing(size, "\x1b[1;31mred\x1b[0m \x1b[38;2;1;2;3mx");
+        let area = Rect::new(2, 1, 10, 2);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 3));
+        let cursor = terminal.draw(&mut buf, area);
+        assert_eq!(buf[(2, 1)].symbol(), "r");
+        assert_eq!(buf[(2, 1)].fg, Color::Red);
+        assert!(buf[(2, 1)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(5, 1)].fg, Color::Reset);
+        assert_eq!(buf[(6, 1)].fg, Color::Rgb(1, 2, 3));
+        assert_eq!(cursor, Some(Position::new(7, 1)));
+    }
+
+    #[test]
+    fn a_smaller_area_shows_the_top_left_of_the_screen() {
+        let size = Size { cols: 10, rows: 3 };
+        let terminal = Terminal::showing(size, "abcdef\r\nsecond\r\nthird");
+        let area = Rect::new(0, 0, 3, 2);
+        let mut buf = Buffer::empty(area);
+        // The cursor, at the end of "third", is outside it.
+        assert_eq!(terminal.draw(&mut buf, area), None);
+        assert_eq!(buf[(2, 0)].symbol(), "c");
+        assert_eq!(buf[(0, 1)].symbol(), "s");
+    }
+
+    fn enc(code: KeyCode, mods: KeyModifiers) -> Vec<u8> {
+        encode(KeyEvent::new(code, mods), false)
+    }
+
+    #[test]
+    fn keys_are_sent_as_a_terminal_sends_them() {
+        assert_eq!(enc(KeyCode::Char('a'), KeyModifiers::NONE), b"a");
+        assert_eq!(enc(KeyCode::Char('é'), KeyModifiers::NONE), "é".as_bytes());
+        assert_eq!(enc(KeyCode::Char('c'), KeyModifiers::CONTROL), [0x03]);
+        assert_eq!(enc(KeyCode::Char('b'), KeyModifiers::ALT), b"\x1bb");
+        assert_eq!(enc(KeyCode::Enter, KeyModifiers::NONE), b"\r");
+        assert_eq!(enc(KeyCode::Backspace, KeyModifiers::NONE), [0x7f]);
+        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(encode(up, false), b"\x1b[A");
+        assert_eq!(encode(up, true), b"\x1bOA");
+        assert_eq!(enc(KeyCode::Right, KeyModifiers::CONTROL), b"\x1b[1;5C");
+        assert_eq!(enc(KeyCode::F(5), KeyModifiers::NONE), b"\x1b[15~");
+    }
+}

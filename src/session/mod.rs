@@ -2,3 +2,5 @@
 
 mod status;
 mod terminal;
+
+pub use terminal::{Events, Size, Terminal};

@@ -4,7 +4,18 @@ A vim-inspired multiplexer for coding agents: sessions in tabs, each with its
 files and changes beside it, kept running in a background server when the
 window closes.
 
-Nothing works yet. This is the layout the code will grow into.
+So far: one agent filling the window, kept running by the server.
+
+```
+vilu2                 attach, starting the server and Claude Code if needed
+Ctrl-w d              leave the window; the agent keeps running
+Ctrl-w Ctrl-w         a Ctrl-w for the agent
+vilu2 ls              what the server holds
+vilu2 kill            stop the server, and the agent with it
+VILU2_AGENT='codex'   run another agent, as a shell command line
+```
+
+This is the layout the code will grow into.
 
 ```
 src/

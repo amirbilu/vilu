@@ -19,8 +19,9 @@ use tokio::{
 
 use super::{ToClient, ToServer};
 use crate::{
-    Result,
+    Result, agent,
     app::{Action, App},
+    session::Size,
     ui,
 };
 
@@ -61,7 +62,9 @@ async fn serve() -> Result {
     let (heard, mut hearing) = mpsc::unbounded_channel::<(usize, Option<ToServer>)>();
     let mut connections: HashMap<usize, Connection> = HashMap::new();
     let mut next_id = 0;
-    let mut app = App::new();
+    // What the agents' terminals say: their screen changed, or they ended.
+    let (said, mut saying) = mpsc::unbounded_channel();
+    let mut app = App::new(agent::command(), said);
     // At most this often a frame is drawn, however fast things change.
     let mut tick = interval(Duration::from_millis(16));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -101,6 +104,11 @@ async fn serve() -> Result {
                         mark_stale(&mut connections);
                     }
                     Action::Stop => break,
+                }
+            }
+            Some((terminal, event)) = saying.recv() => {
+                if app.on_term_event(terminal, event) == Action::Redraw {
+                    mark_stale(&mut connections);
                 }
             }
             _ = tick.tick(), if stale => draw(&app, &mut connections),
@@ -187,6 +195,7 @@ fn hear(
                 Ok(window) => connection.window = Some(window),
                 Err(_) => return Action::Detach,
             }
+            app.attached(Size { cols, rows }, true);
             Action::Redraw
         }
         // Only a window that has attached has a size to change.
@@ -198,6 +207,7 @@ fn hear(
                 Ok(resized) => *window = resized,
                 Err(_) => return Action::Detach,
             }
+            app.attached(Size { cols, rows }, false);
             Action::Redraw
         }
         ToServer::Event(event) => app.on_event(&event),
@@ -284,7 +294,7 @@ mod tests {
         let (heard, _hearing) = mpsc::unbounded_channel();
         let (ours, _theirs) = UnixStream::pair().unwrap();
         let mut connections = HashMap::from([(0, connect(0, ours, heard))]);
-        let mut app = App::new();
+        let mut app = App::new(("cat".into(), Vec::new()), mpsc::unbounded_channel().0);
         let resize = ToServer::Event(Event::Resize(90, 20));
         assert_eq!(hear(&mut app, &mut connections, 0, resize), Action::Nothing);
         assert!(connections[&0].window.is_none());
