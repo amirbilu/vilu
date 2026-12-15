@@ -52,6 +52,8 @@ NORMAL mode
   :tabnew [folder]    a new tab, in that folder
   :worktree {branch}  a new tab in a git worktree of the branch, beside
                       the repository; the branch is made if it is new
+                      both start from the folder under the cursor in
+                      the files, if you are there
   :q  :q!  :wq  :x    close the file or diff, else leave as Ctrl-w d does
   :tabclose           close the tab, and stop its agent
   Ctrl-l              draw the screen again

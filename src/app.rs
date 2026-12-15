@@ -1177,10 +1177,22 @@ impl App {
             return Action::Nothing;
         };
         let (shown_tab, reading) = (view.tab, view.shown.is_some());
-        // Where the tab is, or else where the server is.
-        let here = shown_tab
-            .and_then(|id| self.tab(id))
-            .map(|tab| tab.cwd.clone())
+        // The folder under the cursor in the files, or where the tab is, or
+        // else where the server is.
+        let tree = &view.tree;
+        let under_cursor = (view.focus == SIDE && view.side == Side::Files).then(|| {
+            match tree.entry(view.windows[SIDE].row) {
+                Some(entry) if entry.is_dir => entry.path.clone(),
+                Some(entry) => entry.path.parent().unwrap_or(&tree.root).to_path_buf(),
+                None => tree.root.clone(),
+            }
+        });
+        let here = under_cursor
+            .or_else(|| {
+                shown_tab
+                    .and_then(|id| self.tab(id))
+                    .map(|tab| tab.cwd.clone())
+            })
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| "/".into());
         let message = match word {
@@ -1480,14 +1492,16 @@ fn folder_name(path: &Path) -> String {
 }
 
 /// The folder `typed` names, from `here`: `~` is home, and nothing is `here`.
+/// Links and `..` are resolved where the folder is there.
 fn folder(here: &Path, typed: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    match (typed, home) {
+    let path = match (typed, home) {
         ("", _) => here.to_path_buf(),
         ("~", Some(home)) => home,
         (typed, Some(home)) if typed.starts_with("~/") => home.join(&typed[2..]),
         (typed, _) => here.join(typed),
-    }
+    };
+    path.canonicalize().unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -1650,6 +1664,28 @@ mod tests {
         assert_eq!((view(&app, 0).focus, width(&app)), (MAIN, 100));
         command(&mut app, 0, "changes");
         assert!(view(&app, 0).side_open);
+    }
+
+    #[test]
+    fn tabnew_in_the_files_starts_in_the_folder_under_the_cursor() {
+        let root = fixture("app-under");
+        let mut app = app_in(&root);
+        let to = |app: &mut App, row: &str| {
+            while side_row(app, 0) != row {
+                keys(app, 0, "j");
+            }
+        };
+        // On a file, its folder, and `..` from there. Each new tab is shown,
+        // with its own files.
+        keys(&mut app, 0, "^l");
+        to(&mut app, "a.txt");
+        command(&mut app, 0, "tabnew b/d/..");
+        keys(&mut app, 0, "^N^l");
+        to(&mut app, "d/");
+        command(&mut app, 0, "tabnew");
+        let folders: Vec<_> = app.tabs.iter().map(|tab| tab.cwd.clone()).collect();
+        assert_eq!(folders, [root.clone(), root.join("b"), root.join("b/d")]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
