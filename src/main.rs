@@ -39,6 +39,7 @@ fn main() -> ExitCode {
         Some("kill") => server::client::kill(),
         Some("install-hooks") => vilu::install_hooks(args.get(1).map(String::as_str)),
         Some("set-state") => server::client::set_state(&args[1..]),
+        Some("hook") => server::client::hook(&args[1..]),
         Some("-h" | "--help" | "help") => {
             print!("{USAGE}");
             Ok(())

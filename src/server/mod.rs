@@ -18,7 +18,7 @@ use std::{
 
 use crossterm::event::Event;
 
-use crate::app::State;
+use crate::{app::State, state::Session};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -41,6 +41,9 @@ pub enum ToServer {
         state: State,
         said: Option<String>,
     },
+    /// `vilu hook`: the session of the agent in tab `tab`, to resume after
+    /// a restart. Last, so the messages before keep their numbers.
+    Session { tab: usize, session: Session },
 }
 
 /// What the server says to a client.

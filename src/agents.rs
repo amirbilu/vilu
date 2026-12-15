@@ -20,6 +20,7 @@ use ratatui::{
 
 use crate::{
     app::{State, Tab},
+    state::Session,
     theme::{ACTIVE_TAB, CHANGES, DIVIDER, INACTIVE_TAB},
 };
 
@@ -31,11 +32,34 @@ const NAME: usize = 24;
 pub const KNOWN: &[(&str, &str)] = &[
     ("Claude", "claude"),
     ("Codex", "codex"),
-    ("Gemini", "gemini"),
-    ("Copilot", "copilot"),
-    ("Cursor", "cursor-agent"),
     ("OpenCode", "opencode"),
 ];
+
+/// The session an agent's hook speaks for, from the JSON it was given:
+/// the agent by its name in `KNOWN`, from its command. An id is typed to a
+/// shell to resume it, so only one of letters, digits, `-` and `_` is.
+pub fn session(command: &str, json: &serde_json::Value) -> Option<Session> {
+    let (agent, _) = KNOWN.iter().find(|(_, known)| *known == command)?;
+    let id = ["session_id", "sessionID", "thread-id"]
+        .iter()
+        .find_map(|key| json[key].as_str())?;
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    (!id.is_empty() && id.len() <= 100 && id.chars().all(fits)).then(|| Session {
+        agent: agent.to_string(),
+        id: id.to_string(),
+    })
+}
+
+/// What resumes session `id` of `agent`, started with `command`.
+pub fn resume(agent: &str, command: &str, id: &str) -> Option<String> {
+    let how = match agent {
+        "Claude" => "--resume",
+        "Codex" => "resume",
+        "OpenCode" => "--session",
+        _ => return None,
+    };
+    Some(format!("{command} {how} {id}"))
+}
 
 /// An agent there is to start: its name, and its command.
 pub type Start = (String, String);
@@ -255,7 +279,7 @@ mod tests {
     fn the_agents_installed_are_those_on_the_path_as_the_config_says() {
         let dir = env::temp_dir().join(format!("vilu-agents-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (program, mode) in [("codex", 0o755), ("claude", 0o755), ("gemini", 0o644)] {
+        for (program, mode) in [("codex", 0o755), ("claude", 0o755), ("opencode", 0o644)] {
             let file = dir.join(program);
             std::fs::write(&file, "").unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -278,6 +302,31 @@ mod tests {
             ["Claude=claude --model opus", "Mine=mine"]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_taken_from_a_hook_and_resumed_as_its_agent_does() {
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let claude = session("claude", &json(r#"{"session_id": "5e-1_a"}"#)).unwrap();
+        assert_eq!(
+            (claude.agent.as_str(), claude.id.as_str()),
+            ("Claude", "5e-1_a")
+        );
+        let codex = session("codex", &json(r#"{"thread-id": "t1"}"#)).unwrap();
+        assert_eq!(codex.agent, "Codex");
+        // Typed to a shell: nothing else may be in it.
+        assert!(session("claude", &json(r#"{"session_id": "a; rm -rf ~"}"#)).is_none());
+        assert!(session("claude", &json(r#"{"session_id": ""}"#)).is_none());
+        assert!(session("gemini", &json(r#"{"session_id": "a"}"#)).is_none());
+        assert_eq!(
+            resume("Claude", "claude --model opus", "a").unwrap(),
+            "claude --model opus --resume a"
+        );
+        assert_eq!(resume("Codex", "codex", "a").unwrap(), "codex resume a");
+        assert_eq!(
+            resume("OpenCode", "opencode", "a").unwrap(),
+            "opencode --session a"
+        );
     }
 
     #[test]

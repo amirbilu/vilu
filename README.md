@@ -98,7 +98,7 @@ Review = "Review the uncommitted changes and list anything risky."
 
 [agents]                      # what :tabnew Name runs
 Claude = "claude --model opus"
-Copilot = ""                  # hide
+Codex = ""                    # hide
 Mine = "my-agent --fast"
 ```
 

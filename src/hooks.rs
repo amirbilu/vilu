@@ -12,47 +12,76 @@ use serde_json::{Map, Value, json};
 use crate::Result;
 
 /// What a hook runs: found on the PATH, as the hooks run in any folder.
-const COMMAND: &str = "vilu set-state";
-/// What the hooks ran when vilu was called vilu2.
-const OLD: &str = "vilu2 set-state";
+/// The agent's name and its state follow.
+const COMMAND: &str = "vilu hook";
+/// What the hooks ran before they said which agent and its session.
+const OLD: [&str; 2] = ["vilu2 set-state ", "vilu set-state "];
 
 /// Claude Code's hooks, and the state each says. Waiting is a question or a
 /// permission to give; after it, the next tool says it is working again.
-const CLAUDE: [(&str, &str); 4] = [
+/// A session that starts says its id, to resume after a restart.
+const CLAUDE: [(&str, &str); 5] = [
+    ("SessionStart", "start"),
     ("UserPromptSubmit", "working"),
     ("PostToolUse", "working"),
     ("Notification", "waiting"),
     ("Stop", "done"),
 ];
 
-/// Codex runs its `notify` program when a turn ends, with what happened as
-/// one more argument, which `set-state` leaves alone.
-const CODEX: &str = r#"notify = ["vilu", "set-state", "done"]"#;
+/// Codex's hooks, as Claude Code's.
+const CODEX: [(&str, &str); 5] = [
+    ("SessionStart", "start"),
+    ("UserPromptSubmit", "working"),
+    ("PostToolUse", "working"),
+    ("PermissionRequest", "waiting"),
+    ("Stop", "done"),
+];
+
+/// What `install-hooks codex` once put in config.toml, which the hooks
+/// now do in its place.
+const NOTIFY: [&str; 2] = [
+    r#"notify = ["vilu", "set-state", "done"]"#,
+    r#"notify = ["vilu2", "set-state", "done"]"#,
+];
 
 /// Install the hooks of `agent`, saying what was done.
 pub fn install(agent: Option<&str>) -> Result {
-    let (file, changed) = match agent {
+    match agent {
         Some("claude") => {
             let file = home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json");
-            let changed = claude(&read(&file)?)?;
-            (file, changed)
+            let text = read(&file)?;
+            update(&file, hooks(&text, "claude", &CLAUDE)?)?;
         }
         Some("codex") => {
-            let file = home("CODEX_HOME", ".codex")?.join("config.toml");
-            let changed = codex(&read(&file)?)?;
-            (file, changed)
+            let dir = home("CODEX_HOME", ".codex")?;
+            let file = dir.join("hooks.json");
+            update(&file, hooks(&read(&file)?, "codex", &CODEX)?)?;
+            let config = dir.join("config.toml");
+            if let Some(text) = without_notify(&read(&config)?) {
+                write(&config, &text)?;
+                println!(
+                    "vilu: notify taken out of {}: the hooks do it",
+                    config.display()
+                );
+            }
+            println!("vilu: codex asks you to trust new hooks once, before they run");
         }
         _ => return Err("install-hooks claude, or install-hooks codex".into()),
-    };
-    match changed {
-        Some(text) => {
-            write(&file, &text)?;
-            println!("vilu: hooks installed in {}", file.display());
-        }
-        None => println!("vilu: the hooks are in {} already", file.display()),
     }
     if !on_path() {
         println!("vilu: the hooks run `vilu`, which is not on your PATH yet");
+    }
+    Ok(())
+}
+
+/// Write `file` anew if there is something new for it, and say which.
+fn update(file: &Path, changed: Option<String>) -> Result {
+    match changed {
+        Some(text) => {
+            write(file, &text)?;
+            println!("vilu: hooks installed in {}", file.display());
+        }
+        None => println!("vilu: the hooks are in {} already", file.display()),
     }
     Ok(())
 }
@@ -97,38 +126,42 @@ fn on_path() -> bool {
     env::split_paths(&path).any(|dir| dir.join("vilu").is_file())
 }
 
-/// Claude Code's settings with the hooks added, or `None` with all there.
-/// A hook of vilu's already there for an event, by whatever path, counts.
-fn claude(text: &str) -> Result<Option<String>> {
-    // Hooks from before vilu2 was renamed vilu run `vilu2`: now `vilu`.
-    let renamed = text.replace(OLD, COMMAND);
+/// An agent's JSON with its hooks added, or `None` with all there: Claude
+/// Code's settings.json, or Codex's hooks.json, which are alike. A hook of
+/// vilu's already there for an event, by whatever path, counts.
+fn hooks(text: &str, agent: &str, events: &[(&str, &str)]) -> Result<Option<String>> {
+    // Hooks from before say no agent: they are this one's.
+    let ours = format!("{COMMAND} {agent} ");
+    let renamed = OLD
+        .iter()
+        .fold(text.to_string(), |text, old| text.replace(old, &ours));
     let mut changed = renamed != text;
     let mut settings: Value = match renamed.trim() {
         "" => json!({}),
-        text => serde_json::from_str(text).map_err(|err| format!("settings.json: {err}"))?,
+        text => serde_json::from_str(text).map_err(|err| format!("{agent}'s hooks: {err}"))?,
     };
     let Some(settings_map) = settings.as_object_mut() else {
-        return Err("settings.json is not an object".into());
+        return Err(format!("{agent}'s hooks: not an object").into());
     };
     let hooks = settings_map
         .entry("hooks")
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or("settings.json: hooks is not an object")?;
-    for (event, state) in CLAUDE {
+        .ok_or("hooks is not an object")?;
+    for (event, state) in events {
         let groups = hooks
-            .entry(event)
+            .entry(*event)
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .ok_or_else(|| format!("settings.json: hooks.{event} is not a list"))?;
-        let ours = |group: &Value| {
+            .ok_or_else(|| format!("hooks.{event} is not a list"))?;
+        let has = |group: &Value| {
             let commands = group["hooks"].as_array().into_iter().flatten();
             commands
                 .filter_map(|hook| hook["command"].as_str())
-                .any(|command| command.contains(COMMAND))
+                .any(|command| command.contains(&ours))
         };
-        if !groups.iter().any(ours) {
-            let command = format!("{COMMAND} {state}");
+        if !groups.iter().any(has) {
+            let command = format!("{ours}{state}");
             groups.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
             changed = true;
         }
@@ -137,40 +170,13 @@ fn claude(text: &str) -> Result<Option<String>> {
     Ok(changed.then_some(text))
 }
 
-/// Codex's config with `notify` added, or `None` with it there. One there
-/// already that runs something else is the user's, and stays.
-fn codex(text: &str) -> Result<Option<String>> {
-    // Set before vilu2 was renamed vilu.
-    let old = r#""vilu2", "set-state""#;
-    if text.contains(old) {
-        return Ok(Some(text.replace(old, r#""vilu", "set-state""#)));
-    }
-    // Its Display says where, with the line and a caret, for a terminal.
-    let config: toml::Table = toml::from_str(text)
-        .map_err(|err| format!("config.toml: {}", err.to_string().trim_end()))?;
-    // The program and its arguments, as words.
-    let notify = config.get("notify").map(|notify| {
-        let words = notify.as_array().into_iter().flatten();
-        words
-            .filter_map(|word| word.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    });
-    match notify {
-        None => {}
-        Some(notify) if notify.contains("set-state") => return Ok(None),
-        Some(notify) => {
-            return Err(format!(
-                "config.toml has notify running `{notify}` already; codex runs one \
-                 program, so have it run `vilu set-state done` too, or put this in \
-                 its place: {CODEX}"
-            )
-            .into());
-        }
-    }
-    // At the top, before any table, where a key of the whole file goes; the
-    // rest is left as written, comments and all.
-    Ok(Some(format!("{CODEX}\n{text}")))
+/// Codex's config without the `notify` vilu once put there, if it is.
+fn without_notify(text: &str) -> Option<String> {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !NOTIFY.contains(&line.trim()))
+        .collect();
+    (kept.len() != text.lines().count()).then(|| kept.join("\n") + "\n")
 }
 
 #[cfg(test)]
@@ -178,52 +184,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hooks_set_by_vilu2_now_run_vilu() {
+    fn hooks_from_before_say_their_agent() {
         let old = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "vilu2 set-state done"}]}]}}"#;
-        let text = claude(old).unwrap().unwrap();
-        assert!(!text.contains("vilu2") && text.contains("\"vilu set-state done\""));
-        assert_eq!(text.matches("set-state done").count(), 1);
-        let old = "notify = [\"vilu2\", \"set-state\", \"done\"]\n";
-        assert_eq!(codex(old).unwrap().unwrap(), format!("{CODEX}\n"));
-        assert_eq!(codex(&format!("{CODEX}\n")).unwrap(), None);
+        let text = hooks(old, "claude", &CLAUDE).unwrap().unwrap();
+        assert!(!text.contains("set-state") && text.contains("\"vilu hook claude done\""));
+        assert_eq!(text.matches("claude done").count(), 1);
+        let config = "model = \"o3\"\nnotify = [\"vilu\", \"set-state\", \"done\"]\n";
+        assert_eq!(without_notify(config).unwrap(), "model = \"o3\"\n");
+        assert_eq!(without_notify("notify = [\"say\"]\n"), None);
     }
 
     #[test]
-    fn claude_gets_the_hooks_it_lacks_and_keeps_its_own() {
+    fn an_agent_gets_the_hooks_it_lacks_and_keeps_its_own() {
         let mine = r#"{"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}"#;
-        let text = claude(mine).unwrap().unwrap();
+        let text = hooks(mine, "claude", &CLAUDE).unwrap().unwrap();
         let settings: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(settings["model"], "opus");
         let stop = settings["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2);
         assert_eq!(stop[0]["hooks"][0]["command"], "say done");
-        assert_eq!(stop[1]["hooks"][0]["command"], "vilu set-state done");
-        let waiting = &settings["hooks"]["Notification"][0]["hooks"][0]["command"];
-        assert_eq!(waiting, "vilu set-state waiting");
+        assert_eq!(stop[1]["hooks"][0]["command"], "vilu hook claude done");
+        let start = &settings["hooks"]["SessionStart"][0]["hooks"][0]["command"];
+        assert_eq!(start, "vilu hook claude start");
         // Once is enough; by another path, too.
-        assert_eq!(claude(&text).unwrap(), None);
-        let elsewhere = text.replace("\"vilu set-state", "\"/opt/vilu set-state");
-        assert_eq!(claude(&elsewhere).unwrap(), None);
-        // From nothing, and not from something that is not settings.
-        assert!(claude("").unwrap().is_some());
-        assert!(claude("[1]").is_err());
-        assert!(claude("{nope").is_err());
-    }
-
-    #[test]
-    fn codex_gets_notify_at_the_top_unless_it_has_its_own() {
-        let mine = "# mine\nmodel = \"o3\"\n\n[profiles.x]\nmodel = \"o4\"\n";
-        let text = codex(mine).unwrap().unwrap();
-        assert_eq!(text, format!("{CODEX}\n{mine}"));
-        let config: toml::Table = toml::from_str(&text).unwrap();
-        assert_eq!(config["notify"].as_array().unwrap().len(), 3);
-        assert!(config["profiles"]["x"].get("notify").is_none());
-        assert_eq!(codex(&text).unwrap(), None);
-        let theirs = codex("notify = [\"say\"]\n").unwrap_err().to_string();
-        assert!(theirs.contains("running `say` already"));
-        assert!(codex("").unwrap().is_some());
-        let broken = codex("[x").unwrap_err().to_string();
-        assert!(broken.contains("line 1"));
+        assert_eq!(hooks(&text, "claude", &CLAUDE).unwrap(), None);
+        let elsewhere = text.replace("\"vilu hook", "\"/opt/vilu hook");
+        assert_eq!(hooks(&elsewhere, "claude", &CLAUDE).unwrap(), None);
+        // Codex's, from nothing; not from something that is not hooks.
+        let codex = hooks("", "codex", &CODEX).unwrap().unwrap();
+        assert!(codex.contains("\"vilu hook codex waiting\""));
+        assert!(hooks("[1]", "claude", &CLAUDE).is_err());
+        assert!(hooks("{nope", "claude", &CLAUDE).is_err());
     }
 
     #[test]

@@ -117,6 +117,55 @@ pub fn set_state(args: &[String]) -> Result {
     })
 }
 
+/// `vilu hook <agent> <state>`, run by an agent's hooks with what happened
+/// as JSON on stdin: its state, as `set-state` says it, and its session,
+/// to resume after a restart. `start` says the session alone: an agent
+/// just started waits for nothing.
+pub fn hook(args: &[String]) -> Result {
+    let (Some(agent), Some(state)) = (args.first(), args.get(1)) else {
+        return Err("hook claude|codex|opencode start|working|waiting|done".into());
+    };
+    let state: Option<State> = match state.as_str() {
+        "start" => None,
+        state => Some(state.parse()?),
+    };
+    let Some(tab) = std::env::var("VILU_TAB")
+        .ok()
+        .and_then(|tab| tab.parse().ok())
+    else {
+        return Ok(());
+    };
+    let json: serde_json::Value = piped()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let session = crate::agents::session(agent, &json);
+    let said = state.and_then(|_| said_in(&json));
+    runtime()?.block_on(async {
+        if let Ok(mut stream) = connect().await {
+            if let Some(session) = session {
+                super::send(&mut stream, &ToServer::Session { tab, session }).await?;
+            }
+            if let Some(state) = state {
+                super::send(&mut stream, &ToServer::SetState { tab, state, said }).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// What an agent's JSON says it said, in a line.
+fn said_in(json: &serde_json::Value) -> Option<String> {
+    let text = [
+        "message",
+        "last_assistant_message",
+        "last-assistant-message",
+    ]
+    .iter()
+    .find_map(|key| json[key].as_str())?;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(line.chars().take(200).collect())
+}
+
 /// What an agent said with its state, in a line: Codex's `notify` gives
 /// JSON as one more argument, Claude Code's hooks give it on stdin; other
 /// words after the state are taken as they are.
@@ -125,17 +174,9 @@ fn said(rest: &[String]) -> Option<String> {
         [] => piped()?,
         rest => rest.join(" "),
     };
-    let text = match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(json) => [
-            "message",
-            "last_assistant_message",
-            "last-assistant-message",
-        ]
-        .iter()
-        .find_map(|key| json[key].as_str())?
-        .to_string(),
-        Err(_) => text,
-    };
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+        return said_in(&json);
+    }
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     Some(line.chars().take(200).collect())
 }

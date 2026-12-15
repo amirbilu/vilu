@@ -30,7 +30,7 @@ use crate::{
     file::File,
     git::{self, Git},
     session::{Events, Size, Terminal},
-    state::Saved,
+    state::{Saved, Session},
     tree::Tree,
     vim::{Buffer, Motion, Window},
     watch::{self, Watch},
@@ -145,6 +145,11 @@ pub struct Tab {
     /// with it, such as why it waits.
     pub since: Option<Instant>,
     pub said: Option<String>,
+    /// The session of the agent its hooks last spoke for, to resume after
+    /// a restart while that agent still runs.
+    pub session: Option<Session>,
+    /// Its session was typed to resume, and its agent is yet to start.
+    resuming: bool,
 }
 
 /// What an agent says it is doing, with `vilu set-state` from its hooks.
@@ -567,6 +572,8 @@ impl App {
             state: None,
             since: None,
             said: None,
+            session: None,
+            resuming: false,
         });
         Ok(id)
     }
@@ -577,29 +584,55 @@ impl App {
     pub fn reopen(&mut self, saved: &Saved) {
         // Until a client sets it, the size of a usual terminal.
         let size = agent_size(Size { cols: 80, rows: 24 }, true);
-        for (at, folder) in saved.folders.iter().enumerate() {
-            if folder.is_dir()
-                && let Ok(id) = self.spawn(folder.clone(), size)
-                && (at == saved.shown || self.recent.is_none())
-            {
+        for (at, (folder, session)) in saved.tabs.iter().enumerate() {
+            if !folder.is_dir() {
+                continue;
+            }
+            let Ok(id) = self.spawn(folder.clone(), size) else {
+                continue;
+            };
+            // The agent that ran there goes on where it was.
+            let resume = session.as_ref().and_then(|session| {
+                let installed = agents::installed(&self.config.agents);
+                let (_, command) = installed.iter().find(|(name, _)| *name == session.agent)?;
+                agents::resume(&session.agent, command, &session.id)
+            });
+            if let (Some(resume), Some(tab)) = (resume, self.tabs.last_mut()) {
+                tab.terminal.write(format!("{resume}\r").into_bytes());
+                tab.session = session.clone();
+                tab.resuming = true;
+            }
+            if at == saved.shown || self.recent.is_none() {
                 self.recent = Some(id);
             }
         }
     }
 
     /// What to save for the next start: each tab's folder, where its
-    /// program is now if that is known, and the one looked at last.
-    pub fn saved(&self) -> Saved {
-        let folders = self
+    /// program is now if that is known, its agent's session while the
+    /// agent runs, and the one looked at last. An agent that ended leaves
+    /// its tab a shell: what runs there next is not that session.
+    pub fn saved(&mut self) -> Saved {
+        for tab in &mut self.tabs {
+            match tab.terminal.busy() {
+                true => tab.resuming = false,
+                false if !tab.resuming => tab.session = None,
+                false => {}
+            }
+        }
+        let tabs = self
             .tabs
             .iter()
-            .map(|tab| tab.terminal.cwd().unwrap_or_else(|| tab.cwd.clone()))
+            .map(|tab| {
+                let folder = tab.terminal.cwd().unwrap_or_else(|| tab.cwd.clone());
+                (folder, tab.session.clone())
+            })
             .collect();
         let shown = self
             .recent
             .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
             .unwrap_or(0);
-        Saved { folders, shown }
+        Saved { tabs, shown }
     }
 
     /// Close tab `id`, and its agent with it. Clients showing it move to
@@ -1527,6 +1560,14 @@ impl App {
         }
         self.list_agents();
         Action::Redraw
+    }
+
+    /// The session of tab `id`'s agent, from its hooks.
+    pub fn set_session(&mut self, id: usize, session: Session) -> Action {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.session = Some(session);
+        }
+        Action::Nothing
     }
 
     /// What Tab can complete at the end of `line`.
@@ -2638,6 +2679,30 @@ mod tests {
         keys(&mut app, 0, &format!("{}G\n", at + 1));
         assert_eq!(app.tabs.len(), 3);
         assert_eq!(shown(&app, 0), Some(app.tabs[2].id));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_resumed_and_kept_only_while_its_agent_runs() {
+        let root = fixture("app-resume");
+        let mut app = app();
+        app.set_config(crate::config::with("[agents]\nClaude = \"echo\""));
+        let claude = Session {
+            agent: "Claude".into(),
+            id: "abc-1".into(),
+        };
+        app.reopen(&Saved {
+            tabs: vec![(root.clone(), Some(claude.clone())), (root.clone(), None)],
+            shown: 0,
+        });
+        // Typed to resume: kept until the agent has had time to start.
+        assert_eq!(app.saved().tabs[0].1, Some(claude.clone()));
+        assert_eq!(app.saved().tabs[1].1, None);
+        // A hook's session in a tab whose shell runs nothing is not saved:
+        // that agent has ended.
+        let second = app.tabs[1].id;
+        app.set_session(second, claude);
+        assert_eq!(app.saved().tabs[1].1, None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -80,10 +80,11 @@ async fn serve() -> Result {
     // The tabs open when the last server stopped, and what is saved now.
     let state = state::file();
     let mut saved = state.as_deref().and_then(state::load).unwrap_or_default();
-    app.reopen(&saved);
-    // The config is read now, and again whenever it is written.
+    // The config is read now, and again whenever it is written; first, as
+    // it says what resumes an agent.
     let mut config_written = config::modified();
     app.set_config(config::load());
+    app.reopen(&saved);
     // Git and files being read are looked after this often.
     let mut slow = interval(Duration::from_millis(500));
     slow.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -272,6 +273,7 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
         }
         ToServer::Kill => Action::Stop,
         ToServer::SetState { tab, state, said } => app.set_state(tab, state, said),
+        ToServer::Session { tab, session } => app.set_session(tab, session),
     }
 }
 
