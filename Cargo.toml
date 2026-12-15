@@ -23,6 +23,10 @@ toml = { version = "0.9", default-features = false, features = ["std", "parse", 
 tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-util", "io-std", "sync", "time"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
+# Where a tab's shell is, on macOS, which has no /proc.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 # The libraries are optimized in development builds too: the terminal
 # emulator is sluggish otherwise.
 [profile.dev.package."*"]

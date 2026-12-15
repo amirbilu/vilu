@@ -2186,6 +2186,7 @@ dependencies = [
  "devicons",
  "futures-util",
  "ignore",
+ "libc",
  "notify",
  "polling",
  "postcard",

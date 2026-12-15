@@ -534,7 +534,10 @@ async fn the_tabs_open_last_time_reopen_and_are_saved_where_they_got_to() {
     type_text(&mut window, "cd /").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     let start = Instant::now();
-    while std::fs::read_to_string(&state).unwrap() != "1\n/tmp\n/\n" {
+    // /tmp as the system has it: on macOS, /private/tmp.
+    let tmp = std::path::Path::new("/tmp").canonicalize().unwrap();
+    let wanted = format!("1\n{}\n/\n", tmp.display());
+    while std::fs::read_to_string(&state).unwrap() != wanted {
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "not saved where it got to"

@@ -41,7 +41,7 @@ Linux and macOS. Or `cargo install --locked --path .` in a clone.
 - `VILU_INSTALL_DIR` (default `~/.local/bin`), `VILU_VERSION=v0.6.0`,
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
-  Option keys. A tab follows `cd` only if the shell prints OSC 7.
+  Option keys.
 - Uninstall: delete the binary, `~/.local/state/vilu`, and the `vilu hook`
   entries in `~/.claude/settings.json` and `~/.codex/hooks.json`.
 

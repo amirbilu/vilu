@@ -127,9 +127,7 @@ impl Terminal {
 
     pub fn cwd(&self) -> Option<PathBuf> {
         let pid = self.pid?;
-        std::fs::read_link(format!("/proc/{pid}/cwd"))
-            .ok()
-            .or_else(|| self.told.lock().folder.clone())
+        folder_of(pid).or_else(|| self.told.lock().folder.clone())
     }
 
     /// Run `program` with `args` in a new terminal, in `cwd`, with `env`
@@ -725,6 +723,34 @@ fn tilde_key(code: u8, param: u8) -> Vec<u8> {
         format!("\x1b[{code}~").into_bytes()
     } else {
         format!("\x1b[{code};{param}~").into_bytes()
+    }
+}
+
+/// The folder process `pid` is in: Linux says in /proc, macOS when asked.
+#[cfg(not(target_os = "macos"))]
+fn folder_of(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// The folder process `pid` is in: Linux says in /proc, macOS when asked.
+#[cfg(target_os = "macos")]
+fn folder_of(pid: u32) -> Option<PathBuf> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+    let pid = libc::c_int::try_from(pid).ok()?;
+    // SAFETY: the struct is plain data, valid zeroed; proc_pidinfo writes
+    // at most `size` bytes of it, and the path it writes ends with a NUL,
+    // within the struct, as it was zeroed.
+    unsafe {
+        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+        let size = libc::c_int::try_from(std::mem::size_of_val(&info)).ok()?;
+        let buffer = (&raw mut info).cast();
+        let got = libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, buffer, size);
+        if got != size {
+            return None;
+        }
+        let path = CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast());
+        let path = std::ffi::OsStr::from_bytes(path.to_bytes());
+        (!path.is_empty()).then(|| PathBuf::from(path))
     }
 }
 
