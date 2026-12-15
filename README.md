@@ -4,16 +4,27 @@ A vim-inspired multiplexer for coding agents: sessions in tabs, each with its
 files and changes beside it, kept running in a background server when the
 window closes.
 
-So far: one agent filling the window, kept running by the server.
+So far: agents in tabs, kept running by the server. Each terminal attached
+to it looks at its own tab.
 
 ```
-vilu2                 attach, starting the server and Claude Code if needed
-Ctrl-w d              leave the window; the agent keeps running
-Ctrl-w Ctrl-w         a Ctrl-w for the agent
+vilu2                 attach, starting the server and an agent if needed
 vilu2 ls              what the server holds
-vilu2 kill            stop the server, and the agent with it
+vilu2 kill            stop the server, and every agent with it
 VILU2_AGENT='codex'   run another agent, as a shell command line
+
+AGENT mode            keys go to the agent
+  Ctrl-w N            to NORMAL mode
+  Ctrl-w d            leave; the agents keep running
+  Ctrl-w Ctrl-w       a Ctrl-w for the agent
+NORMAL mode
+  i                   back to the agent
+  gt  gT              next and previous tab
+  :tabnew [folder]    a new agent, in that folder
+  :q                  close the tab, and its agent
 ```
+
+The socket is `/tmp/vilu2-<uid>/socket`, in a folder only you can open.
 
 This is the layout the code will grow into.
 
@@ -41,7 +52,7 @@ src/
   session/           one tab
     terminal.rs        the pseudo-terminal an agent runs in, and its screen
     status.rs          working, waiting or idle, as the agent reports it
-  server/            the app as a background process, and its windows
-    serve.rs           runs the app, draws a frame for each attached window
-    client.rs          a window: keys and size in, frames out
+  server/            the app as a background process, and its clients
+    serve.rs           runs the app, draws a frame for each attached client
+    client.rs          a client: keys and size in, frames out
 ```

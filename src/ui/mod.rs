@@ -6,45 +6,53 @@ mod windows;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Flex, Layout},
+    layout::{Constraint, Flex, Layout, Rect},
     style::{Color, Style, Stylize},
     text::Line,
     widgets::{Block, Paragraph},
 };
 
-use crate::app::App;
+use crate::app::{App, Mode, View};
 
-/// The agent's screen, filling the window. With no agent, a box saying why
-/// and what to press.
-pub fn draw(frame: &mut Frame, app: &App, windows: usize) {
-    let area = frame.area();
-    if let Some(terminal) = app.session() {
-        if let Some(cursor) = terminal.draw(frame.buffer_mut(), area) {
-            frame.set_cursor_position(cursor);
-        }
+const ACCENT: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
+
+/// What `client` sees: the tabs along the top, the agent of the one it
+/// shows, and the command row at the bottom.
+pub fn draw(frame: &mut Frame, app: &App, client: usize) {
+    let Some(view) = app.view(client) else {
         return;
+    };
+    let [top, body, bottom] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+
+    tabs::draw(frame, top, app, view);
+    match view.tab.and_then(|id| app.tab(id)) {
+        Some(tab) => {
+            let cursor = tab.terminal.draw(frame.buffer_mut(), body);
+            if let Some(cursor) = cursor
+                && view.mode == Mode::Agent
+                && view.command.is_none()
+            {
+                frame.set_cursor_position(cursor);
+            }
+        }
+        None => empty(frame, body, view),
     }
+    command_row::draw(frame, bottom, view);
+}
 
-    let up = app.started.elapsed().as_secs();
-    let mut lines = vec![
-        Line::from(app.message.as_deref().unwrap_or("no agent running")),
+/// With no tab to show: say why, and what to type.
+fn empty(frame: &mut Frame, area: Rect, view: &View) {
+    let lines = vec![
+        Line::from(view.message.as_deref().unwrap_or("no agents running")),
         Line::default(),
-        Line::from(format!(
-            "server {} · up {}m {:02}s · {windows} window(s)",
-            std::process::id(),
-            up / 60,
-            up % 60
-        ))
-        .dim(),
+        Line::from(":tabnew [folder]  start one").dim(),
+        Line::from("Ctrl-w d          leave; the server keeps running").dim(),
     ];
-    lines.extend(
-        app.reports
-            .iter()
-            .map(|report| Line::from(format!("report: {report}")).dim()),
-    );
-    lines.push(Line::default());
-    lines.push(Line::from("Enter start the agent · Ctrl-w d leave this window").dim());
-
     let height = lines.len() as u16 + 2;
     let [row] = Layout::vertical([Constraint::Length(height)])
         .flex(Flex::Center)
@@ -54,6 +62,6 @@ pub fn draw(frame: &mut Frame, app: &App, windows: usize) {
         .areas(row);
     let block = Block::bordered()
         .title(" vilu2 ")
-        .border_style(Style::new().fg(Color::Rgb(0x7a, 0xa2, 0xf7)));
+        .border_style(Style::new().fg(ACCENT));
     frame.render_widget(Paragraph::new(lines).block(block), boxed);
 }

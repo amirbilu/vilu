@@ -110,8 +110,16 @@ fn letters(frames: &str) -> String {
 
 /// Read frames until the text that has arrived holds `wanted`.
 async fn frames_until(window: &mut UnixStream, wanted: &str) {
+    frames_until_all(window, &[wanted]).await;
+}
+
+/// Read frames until the text that has arrived holds all of `wanted`.
+async fn frames_until_all(window: &mut UnixStream, wanted: &[&str]) {
     let mut seen = String::new();
-    while !letters(&seen).contains(&letters(wanted)) {
+    while !wanted
+        .iter()
+        .all(|wanted| letters(&seen).contains(&letters(wanted)))
+    {
         let message = tokio::time::timeout(Duration::from_secs(5), receive(window)).await;
         let Ok(message) = message else {
             panic!("no {wanted:?} in time, having seen {seen:?}");
@@ -156,12 +164,12 @@ async fn a_window_attaches_hears_reports_and_is_told_when_the_server_stops() {
     );
 
     let mut server = Server::start(&socket, "echo ready; cat");
-    assert!(text(&run(&socket, &["ls"])).contains("0 window(s) attached, no agent"));
+    assert!(text(&run(&socket, &["ls"])).contains("0 client(s) attached, 0 agent(s)"));
 
-    // The first window starts the agent.
+    // The first client starts an agent.
     let mut window = attach(&socket, 70, 16).await;
     frames_until(&mut window, "ready").await;
-    assert!(text(&run(&socket, &["ls"])).contains("1 window(s) attached, an agent running"));
+    assert!(text(&run(&socket, &["ls"])).contains("1 client(s) attached, 1 agent(s)"));
 
     assert!(
         run(&socket, &["report", "--state", "working"])
@@ -188,10 +196,11 @@ async fn the_agent_takes_the_size_of_the_window() {
     let agent = "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done";
     let mut server = Server::start(&socket, agent);
     let mut window = attach(&socket, 70, 16).await;
-    frames_until(&mut window, "16 70").await;
+    // All but the tab row and the command row.
+    frames_until(&mut window, "14 70").await;
     let resize = Event::Resize(90, 20);
     send(&mut window, &ToServer::Event(resize)).await.unwrap();
-    frames_until(&mut window, "20 90").await;
+    frames_until(&mut window, "18 90").await;
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
@@ -212,7 +221,7 @@ async fn the_agent_keeps_running_after_its_window_detaches() {
         last_message(&mut window).await,
         Some(ToClient::Bye("detached".into()))
     );
-    assert!(text(&run(&socket, &["ls"])).contains("0 window(s) attached, an agent running"));
+    assert!(text(&run(&socket, &["ls"])).contains("0 client(s) attached, 1 agent(s)"));
 
     // A new window finds the agent's screen as it was, and it still listens.
     let mut window = attach(&socket, 70, 16).await;
@@ -226,7 +235,7 @@ async fn the_agent_keeps_running_after_its_window_detaches() {
 }
 
 #[tokio::test]
-async fn an_agent_that_exits_leaves_a_window_that_can_start_another() {
+async fn an_agent_that_exits_closes_its_tab_and_tabnew_starts_another() {
     let socket = socket("exit");
     let mut server = Server::start(&socket, "read line; echo got $line; sleep 0.2");
     let mut window = attach(&socket, 70, 16).await;
@@ -234,12 +243,39 @@ async fn an_agent_that_exits_leaves_a_window_that_can_start_another() {
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     frames_until(&mut window, "got one").await;
     frames_until(&mut window, "the agent exited").await;
-    assert!(text(&run(&socket, &["ls"])).contains("no agent running"));
+    assert!(text(&run(&socket, &["ls"])).contains("0 agent(s)"));
 
+    type_text(&mut window, ":tabnew").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     type_text(&mut window, "two").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     frames_until(&mut window, "got two").await;
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
+async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
+    let socket = socket("tabs");
+    let mut server = Server::start(&socket, "echo in $(pwd); cat");
+    let mut window = attach(&socket, 80, 16).await;
+    frames_until(&mut window, "1 vilu2").await;
+
+    press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
+    type_text(&mut window, "N:tabnew /tmp").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    frames_until_all(&mut window, &["in /tmp", "2 tmp"]).await;
+    assert!(text(&run(&socket, &["ls"])).contains("2 agent(s)"));
+
+    // Back on the first tab, its own agent's screen.
+    press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
+    type_text(&mut window, "Ngt").await;
+    // Only the cells that differ from the other tab's are sent: "in /" is
+    // the same in both.
+    let here = &env!("CARGO_MANIFEST_DIR")[1..];
+    frames_until_all(&mut window, &[here, "NORMAL"]).await;
 
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());

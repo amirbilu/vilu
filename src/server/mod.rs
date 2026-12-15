@@ -1,8 +1,9 @@
-//! The app as a background process, and the windows that attach to it.
+//! The app as a background process, and the clients that attach to it.
 //!
 //! The server owns everything: the sessions and their terminals, the tree,
-//! the changes, what the agents report. A window is a client: it sends the
-//! person's keys and its size, and prints the frames the server draws for it.
+//! the changes, what the agents report. A client is a terminal showing
+//! vilu2: it sends the person's keys and its size, and prints the frames the
+//! server draws for it.
 //!
 //! On the socket each message is its length, then the message itself.
 
@@ -11,7 +12,7 @@ pub mod serve;
 
 use std::{
     env, fs, io,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -22,9 +23,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// What a client says to the server.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToServer {
-    /// A window attaching, at its size.
+    /// A client attaching, at its size.
     Attach { cols: u16, rows: u16 },
-    /// A key, a click, a paste or a new size in an attached window.
+    /// A key, a click, a paste or a new size in an attached client.
     Event(Event),
     /// `vilu2 ls`: answered with [`ToClient::Text`].
     List,
@@ -37,41 +38,51 @@ pub enum ToServer {
 /// What the server says to a client.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToClient {
-    /// Bytes for the window's terminal: what changed since the last frame.
+    /// Bytes for the client's terminal: what changed since the last frame.
     Frame(Vec<u8>),
     /// The answer to [`ToServer::List`].
     Text(String),
-    /// Leave, and why: the window was detached, or the server stopped.
+    /// Leave, and why: the client was detached, or the server stopped.
     Bye(String),
 }
 
-/// Larger than any frame of any window, and small enough to refuse garbage.
+/// Larger than any frame of any client, and small enough to refuse garbage.
 const LONGEST: usize = 64 << 20;
 
 /// Where the server listens: one socket per user, in a folder only they can
 /// open. `VILU2_SOCKET` names another, for tests.
+///
+/// In the temporary folder, as tmux's is, and not under `XDG_RUNTIME_DIR`:
+/// that is removed when the user's last login ends, and with it the way
+/// back to agents still running.
 pub fn socket() -> PathBuf {
     if let Some(path) = env::var_os("VILU2_SOCKET") {
         return path.into();
     }
-    let runtime = env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("vilu2"));
     let uid = rustix::process::getuid().as_raw();
-    let dir = runtime.unwrap_or_else(|| env::temp_dir().join(format!("vilu2-{uid}")));
-    dir.join("socket")
+    env::temp_dir().join(format!("vilu2-{uid}")).join("socket")
 }
 
-/// Make the folder `socket` is in, readable by its owner only.
+/// Make the folder `socket` is in, readable by its owner only. One there
+/// already is used only if it is the user's own and closed to others: in a
+/// shared folder, someone else may have made it first.
 pub fn make_folder(socket: &Path) -> io::Result<()> {
-    match socket.parent() {
-        Some(dir) => fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir),
-        None => Ok(()),
+    let Some(dir) = socket.parent() else {
+        return Ok(());
+    };
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    let own = meta.uid() == rustix::process::getuid().as_raw();
+    if !meta.is_dir() || !own || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not a folder only you can open", dir.display()),
+        ));
     }
+    Ok(())
 }
 
 /// A message as it goes on the socket. One longer than [`receive`] takes is
@@ -155,6 +166,21 @@ mod tests {
             encode(&frame).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn a_socket_folder_others_can_open_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = env::temp_dir().join(format!("vilu2-open-{}", std::process::id()));
+        let socket = dir.join("socket");
+        make_folder(&socket).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            make_folder(&socket).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_dir(&dir).unwrap();
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-//! A window onto the server: it sets up the terminal, sends keys, mouse and
+//! A client of the server: it sets up the terminal, sends keys, mouse and
 //! size, and writes back the frames it receives.
 
 use std::{
@@ -23,7 +23,7 @@ use super::{ToClient, ToServer};
 use crate::Result;
 
 /// Connect to the server, starting it first if nothing answers, and stay
-/// attached until the window detaches or the server stops.
+/// attached until it detaches or the server stops.
 pub fn attach() -> Result {
     runtime()?.block_on(async {
         let stream = connect_or_start().await?;
@@ -142,8 +142,8 @@ async fn connect_or_start() -> Result<UnixStream> {
     Err(format!("the server did not start; see {}", log.display()).into())
 }
 
-/// The terminal set up for a window, and put back as it was when dropped,
-/// however the window ends.
+/// The terminal set up for a client, and put back as it was when dropped,
+/// however the client ends.
 struct Screen;
 
 impl Screen {
