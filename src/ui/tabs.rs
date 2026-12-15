@@ -1,44 +1,36 @@
-//! The row of sessions along the top, and the mode at its end.
+//! The row of tabs along the top.
 
-use ratatui::{
-    Frame,
-    layout::Rect,
-    style::{Color, Style, Stylize},
-    text::{Line, Span},
+use ratatui::{Frame, layout::Rect, style::Style, text::Line};
+
+use crate::{
+    app::{App, View},
+    theme::{ACTIVE_TAB, BAR, DIVIDER, INACTIVE_TAB},
 };
-
-use super::ACCENT;
-use crate::app::{App, Mode, View};
 
 /// Longest a tab's name is shown.
 const NAME: usize = 24;
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
-    let mode = match view.mode {
-        Mode::Agent => Span::from(" AGENT ").black().on_green().bold(),
-        Mode::Normal => Span::from(" NORMAL ").black().bg(ACCENT).bold(),
-    };
-    let spans: Vec<Span> = app
-        .tabs
-        .iter()
-        .enumerate()
-        .map(|(at, tab)| {
-            let name: String = tab.name.chars().take(NAME).collect();
-            let label = format!(" {} {name} ", at + 1);
-            match view.tab == Some(tab.id) {
-                true => Span::styled(label, Style::new().fg(Color::Black).bg(ACCENT).bold()),
-                false => Span::from(label).dim(),
-            }
-        })
-        .collect();
-    // The mode keeps the right end; the tabs give way to it.
-    let room = area.width.saturating_sub(mode.width() as u16);
-    frame.render_widget(
-        Line::from(spans),
-        Rect {
-            width: room,
-            ..area
-        },
-    );
-    frame.render_widget(Line::from(mode).right_aligned(), area);
+    let buf = frame.buffer_mut();
+    buf.set_style(area, Style::new().bg(BAR));
+    let width = area.width as usize;
+    let mut start = 0;
+    for (at, tab) in app.tabs.iter().enumerate() {
+        if start >= width {
+            break;
+        }
+        let name: String = tab.name.chars().take(NAME).collect();
+        let label = format!(" {} {name} ", at + 1);
+        let style = match view.tab == Some(tab.id) {
+            true => Style::new().fg(BAR).bg(ACTIVE_TAB).bold(),
+            false => Style::new().fg(INACTIVE_TAB).bg(BAR),
+        };
+        buf.set_stringn(area.x + start as u16, area.y, &label, width - start, style);
+        let divider = start + Line::from(label.as_str()).width();
+        if divider < width {
+            let style = Style::new().fg(DIVIDER).bg(BAR);
+            buf.set_stringn(area.x + divider as u16, area.y, "│", 1, style);
+        }
+        start = divider + 1;
+    }
 }

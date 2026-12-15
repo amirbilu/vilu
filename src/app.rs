@@ -4,8 +4,10 @@
 //! own, so it neither knows nor cares whether the frames go to a client of the
 //! server or to the terminal it was started in.
 //!
-//! The tabs are shared: every client sees the same agents. What a client
-//! looks at is its own: its tab, its mode, the command it is typing.
+//! The tabs are shared: every client sees the same agents, and the changes
+//! in each one's repository. What a client looks at is its own: its tab and
+//! mode, the side column's files or changes, a file or diff it has opened,
+//! where its cursors are, the command it is typing.
 
 use std::{
     collections::HashMap,
@@ -15,8 +17,34 @@ use std::{
 
 use alacritty_terminal::event::Event as TermEvent;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
+use tokio::sync::mpsc::UnboundedSender;
 
-use crate::session::{Events, Size, Terminal};
+use crate::{
+    changes::Changes,
+    diff::{self, Diff},
+    file::File,
+    git::{self, Git},
+    session::{Events, Size, Terminal},
+    tree::Tree,
+    vim::{Buffer, Motion, Window},
+    watch::{self, Watch},
+};
+
+/// The windows a client has: the main one, where the agent is or a file or
+/// diff in its place, and the side column.
+pub const MAIN: usize = 0;
+pub const SIDE: usize = 1;
+
+/// The width of the side column, and the narrowest screen that has one.
+const SIDE_WIDTH: u16 = 31;
+const MIN_WIDTH_FOR_SIDE: u16 = 60;
+
+/// How many half-second ticks go by before git is asked again regardless:
+/// often where files are not watched, rarely where a missed change is all
+/// there is to catch.
+const UNWATCHED_AGE: u32 = 4;
+const WATCHED_AGE: u32 = 40;
 
 /// What the server does after an event.
 #[derive(Debug, PartialEq)]
@@ -26,6 +54,9 @@ pub enum Action {
     Redraw,
     /// Let the client the event came from go.
     Detach,
+    /// Draw the client the event came from whole, from a clear screen, as
+    /// vim's Ctrl-l does.
+    Refresh,
     /// Stop the server.
     Stop,
 }
@@ -38,14 +69,50 @@ pub enum Mode {
     Agent,
 }
 
-/// One agent, in a folder.
+/// Which of its two lists the side column shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Files,
+    Changes,
+}
+
+/// What the main window shows in the agent's place.
+pub enum Shown {
+    File(File),
+    /// A diff, and the repository it is a diff in.
+    Diff(Diff, PathBuf),
+}
+
+/// Word of work done off the server's own thread.
+pub enum News {
+    /// What git says of a tab's repository, and the diffs read again for
+    /// the clients showing them.
+    Git {
+        tab: usize,
+        git: Option<Git>,
+        diffs: Vec<(usize, Diff)>,
+    },
+    /// Files changed under a tab's folder.
+    Files { tab: usize, change: watch::Change },
+}
+
+/// One agent, in a folder, and what has changed in that folder's repository.
 pub struct Tab {
     pub id: usize,
-    /// Its folder's name. Not the title the agent sets: Claude Code's is the
+    /// Its folder's name. Not the title the program sets: an agent's is often the
     /// same in every tab.
     pub name: String,
     pub cwd: PathBuf,
     pub terminal: Terminal,
+    pub changes: Changes,
+    /// Word of files changing, and the folder it is for.
+    watch: Option<Watch>,
+    watched: Option<PathBuf>,
+    /// Git is being asked, off to the side; and something may have changed
+    /// since it was last asked, and how many ticks ago that was.
+    asking: bool,
+    stale: bool,
+    age: u32,
 }
 
 /// What one client sees and is typing.
@@ -58,8 +125,93 @@ pub struct View {
     /// A `:` command being typed.
     pub command: Option<String>,
     pub message: Option<String>,
-    /// The first key of two: `w` after Ctrl-w, `g`.
-    pending: Option<char>,
+    /// The first key of two: `w` after Ctrl-w, `g`, `]`, `[`.
+    pub pending: Option<char>,
+    pub side: Side,
+    /// The side column is shown, as it is at first; Ctrl-w c closes it.
+    pub side_open: bool,
+    /// The files of the tab's folder.
+    pub tree: Tree,
+    /// The main window and the side column.
+    pub windows: [Window; 2],
+    /// The window the keys move in.
+    pub focus: usize,
+    /// A file or diff in the main window, in the agent's place.
+    pub shown: Option<Shown>,
+}
+
+impl View {
+    /// What window `at` shows. The main window has no buffer while the
+    /// agent is in it.
+    pub fn buffer<'a>(&'a self, tab: Option<&'a Tab>, at: usize) -> Option<Buffer<'a>> {
+        Some(match (at, &self.shown, self.side) {
+            (MAIN, Some(Shown::File(file)), _) => Buffer::File(file),
+            (MAIN, Some(Shown::Diff(diff, _)), _) => Buffer::Diff(diff),
+            (MAIN, None, _) => return None,
+            (_, _, Side::Files) => Buffer::Tree(&self.tree),
+            (_, _, Side::Changes) => Buffer::Changes(&tab?.changes),
+        })
+    }
+
+    pub fn areas(&self) -> Areas {
+        areas(self.size, self.side_open)
+    }
+
+    /// Keys go to the agent.
+    pub fn typing(&self) -> bool {
+        self.mode == Mode::Agent && self.focus == MAIN && self.shown.is_none()
+    }
+}
+
+/// Where everything is on a client's screen.
+pub struct Areas {
+    pub tabs: Rect,
+    pub main: Rect,
+    /// The side column, and the list in it: a cell in from either side,
+    /// above a row kept for a hint. Empty on a narrow screen.
+    pub side: Rect,
+    pub list: Rect,
+    pub bottom: Rect,
+}
+
+/// The side column is on the right, one blank column away and the full
+/// height. Left of it the tabs get the top row and the main window the
+/// rest. The bottom row, across, is for commands and messages.
+pub fn areas(size: Size, side_open: bool) -> Areas {
+    let (cols, rows) = (size.cols, size.rows);
+    let upper = rows.saturating_sub(1);
+    // The side column runs the whole height; the main window has the tab
+    // row above it and the statusline below, both as wide as it is.
+    let (left, side) = match side_open && cols >= MIN_WIDTH_FOR_SIDE {
+        true => (
+            cols - SIDE_WIDTH - 1,
+            Rect::new(cols - SIDE_WIDTH, 0, SIDE_WIDTH, rows),
+        ),
+        false => (cols, Rect::default()),
+    };
+    let tabs = Rect::new(0, 0, left, upper.min(1));
+    let main = Rect::new(0, tabs.height, left, upper - tabs.height);
+    let bottom = Rect::new(0, upper, left, rows.min(1));
+    let list = match side.is_empty() {
+        true => Rect::default(),
+        false => Rect::new(side.x + 1, 0, side.width - 2, rows.saturating_sub(1)),
+    };
+    Areas {
+        tabs,
+        main,
+        side,
+        list,
+        bottom,
+    }
+}
+
+/// The agent's share of a client's screen: the main window.
+pub fn agent_size(size: Size, side_open: bool) -> Size {
+    let main = areas(size, side_open).main;
+    Size {
+        cols: main.width.max(1),
+        rows: main.height.max(1),
+    }
 }
 
 pub struct App {
@@ -73,14 +225,15 @@ pub struct App {
     recent: Option<usize>,
     next_id: usize,
     events: Events,
+    news: UnboundedSender<News>,
     /// What a tab runs: the agent and its arguments.
     agent: (String, Vec<String>),
 }
 
 impl App {
-    /// An app whose tabs run `agent`, and whose terminals tell `events` what
-    /// they do.
-    pub fn new(agent: (String, Vec<String>), events: Events) -> App {
+    /// An app whose tabs run `agent`. Their terminals tell `events` what
+    /// they do, and work done to the side reports to `news`.
+    pub fn new(agent: (String, Vec<String>), events: Events, news: UnboundedSender<News>) -> App {
         App {
             started: Instant::now(),
             reports: Vec::new(),
@@ -89,6 +242,7 @@ impl App {
             recent: None,
             next_id: 0,
             events,
+            news,
             agent,
         }
     }
@@ -104,26 +258,25 @@ impl App {
     /// A client attached at `size`. It shows the tab looked at last; with
     /// none open, it starts one where the server was started.
     pub fn attach(&mut self, client: usize, size: Size) {
-        let tab = self.recent.or(self.tabs.first().map(|tab| tab.id));
-        let mode = match tab {
-            Some(_) => Mode::Agent,
-            None => Mode::Normal,
-        };
+        let here = std::env::current_dir().unwrap_or_else(|_| "/".into());
         let view = View {
             size,
-            tab,
-            mode,
+            tab: None,
+            mode: Mode::Normal,
             command: None,
             message: None,
             pending: None,
+            side: Side::Files,
+            side_open: true,
+            tree: Tree::new(here.clone()),
+            windows: [Window::default(); 2],
+            focus: MAIN,
+            shown: None,
         };
         self.views.insert(client, view);
-        match tab {
-            Some(_) => self.fit(client),
-            None => {
-                let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-                self.open(client, cwd);
-            }
+        match self.recent.or(self.tabs.first().map(|tab| tab.id)) {
+            Some(tab) => self.show_tab(client, Some(tab)),
+            None => self.open(client, here),
         }
     }
 
@@ -138,19 +291,76 @@ impl App {
         self.views.remove(&client);
     }
 
-    /// The tab a client shows takes that client's size: the last client to
-    /// look at a tab or type to it decides.
-    fn fit(&mut self, client: usize) {
-        let Some(view) = self.views.get(&client) else {
+    /// Show tab `id` in a client, from the start: its folder's files in the
+    /// side column, its agent in the main window, typed to.
+    fn show_tab(&mut self, client: usize, id: Option<usize>) {
+        let tab = id.and_then(|id| self.tabs.iter().find(|tab| tab.id == id));
+        let Some(view) = self.views.get_mut(&client) else {
             return;
         };
-        let size = agent_size(view.size);
+        let cwd = tab.map(|tab| tab.cwd.clone());
+        if view.tab != id || cwd.as_ref() != Some(&view.tree.root) {
+            if let Some(cwd) = cwd {
+                view.tree = Tree::new(cwd);
+            }
+            view.windows = [Window::default(); 2];
+        }
+        view.tab = id;
+        view.shown = None;
+        view.focus = MAIN;
+        view.pending = None;
+        view.mode = match id {
+            Some(_) => Mode::Agent,
+            None => Mode::Normal,
+        };
+        self.fit(client);
+    }
+
+    /// Lay out a client's windows for its size, and give the tab it shows
+    /// that size: the last client to look at a tab or type to it decides.
+    fn fit(&mut self, client: usize) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        let areas = view.areas();
+        view.windows[MAIN].area = areas.main;
+        view.windows[SIDE].area = areas.list;
+        if !view.windows[view.focus].is_visible() {
+            view.focus = MAIN;
+        }
+        let size = agent_size(view.size, view.side_open);
         if let Some(tab) = view
             .tab
             .and_then(|id| self.tabs.iter_mut().find(|t| t.id == id))
         {
             tab.terminal.resize(size);
             self.recent = Some(tab.id);
+        }
+        self.sync(client);
+    }
+
+    /// Keep each of a client's cursors inside what its window shows, and in
+    /// view.
+    fn sync(&mut self, client: usize) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        let tab = view
+            .tab
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        for at in [MAIN, SIDE] {
+            let mut window = view.windows[at];
+            if let Some(buffer) = view.buffer(tab, at) {
+                window.sync(&buffer);
+            }
+            view.windows[at] = window;
+        }
+    }
+
+    fn sync_all(&mut self) {
+        let clients: Vec<usize> = self.views.keys().copied().collect();
+        for client in clients {
+            self.sync(client);
         }
     }
 
@@ -163,23 +373,26 @@ impl App {
         self.next_id += 1;
         let spawned = Terminal::spawn(
             id,
-            agent_size(view.size),
+            agent_size(view.size, view.side_open),
             self.agent.clone(),
             Some(cwd.clone()),
             self.events.clone(),
         );
         match spawned {
             Ok(terminal) => {
-                let name = folder_name(&cwd);
                 self.tabs.push(Tab {
                     id,
-                    name,
+                    name: folder_name(&cwd),
                     cwd,
                     terminal,
+                    changes: Changes::default(),
+                    watch: None,
+                    watched: None,
+                    asking: false,
+                    stale: true,
+                    age: 0,
                 });
-                view.tab = Some(id);
-                view.mode = Mode::Agent;
-                self.recent = Some(id);
+                self.show_tab(client, Some(id));
             }
             Err(err) => view.message = Some(format!("could not start {}: {err}", self.agent.0)),
         }
@@ -201,28 +414,23 @@ impl App {
         }
         let moved: Vec<usize> = self
             .views
-            .iter_mut()
+            .iter()
             .filter(|(_, view)| view.tab == Some(id))
-            .map(|(client, view)| {
-                view.tab = next;
-                view.pending = None;
-                if next.is_none() {
-                    view.mode = Mode::Normal;
-                }
-                *client
-            })
+            .map(|(client, _)| *client)
             .collect();
         for client in moved {
-            self.fit(client);
+            self.show_tab(client, next);
         }
     }
 
     pub fn on_event(&mut self, client: usize, event: &Event) -> Action {
-        match event {
+        let action = match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(client, *key),
             Event::Paste(text) => self.on_paste(client, text),
             _ => Action::Nothing,
-        }
+        };
+        self.sync(client);
+        action
     }
 
     fn on_paste(&mut self, client: usize, text: &str) -> Action {
@@ -233,7 +441,7 @@ impl App {
             command.push_str(&text.replace(['\r', '\n'], " "));
             return Action::Redraw;
         }
-        if view.mode == Mode::Agent
+        if view.typing()
             && let Some(id) = view.tab
         {
             self.fit(client);
@@ -251,43 +459,87 @@ impl App {
         if view.command.is_some() {
             return self.on_command_key(client, key);
         }
-        let ctrl_w = key.code == KeyCode::Char('w') && key.modifiers == KeyModifiers::CONTROL;
+        let ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
         let char = match key.code {
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(c),
             _ => None,
         };
-        match (view.pending.take(), view.mode) {
-            (Some('w'), _) => match char {
+        let typing = view.typing();
+        match view.pending.take() {
+            Some('w') => match char {
                 Some('d') => Action::Detach,
                 Some('N') => {
                     view.mode = Mode::Normal;
                     Action::Redraw
                 }
+                Some('h') => {
+                    view.mode = Mode::Normal;
+                    view.focus = MAIN;
+                    Action::Redraw
+                }
+                Some('l') => {
+                    view.mode = Mode::Normal;
+                    self.open_side(client, true);
+                    Action::Redraw
+                }
+                // As vim closes the window the cursor is in.
+                Some('c') if view.focus == SIDE => {
+                    self.open_side(client, false);
+                    Action::Redraw
+                }
                 // Pressed twice, it is for the agent after all.
-                _ if ctrl_w && view.mode == Mode::Agent => self.send_key(client, key),
-                _ => Action::Nothing,
+                _ if ctrl('w') && typing => self.send_key(client, key),
+                _ => Action::Redraw,
             },
-            (Some('g'), _) => match char {
+            Some('g') => match char {
                 Some('t') => self.step(client, 1),
                 Some('T') => self.step(client, -1),
-                _ => Action::Nothing,
+                Some('g') => self.motion(client, Motion::Row(0)),
+                _ => Action::Redraw,
             },
-            _ if ctrl_w => {
+            Some(c @ (']' | '[')) if char == Some('c') => self.hunk(client, c == ']'),
+            Some(_) => Action::Redraw,
+            None if ctrl('w') => {
                 view.pending = Some('w');
-                Action::Nothing
-            }
-            (_, Mode::Agent) => self.send_key(client, key),
-            (_, Mode::Normal) => {
-                view.message = None;
-                match char {
-                    Some('i' | 'a') if view.tab.is_some() => view.mode = Mode::Agent,
-                    Some(':') => view.command = Some(String::new()),
-                    Some('g') => view.pending = Some('g'),
-                    _ => {}
-                }
                 Action::Redraw
             }
+            None if typing => self.send_key(client, key),
+            None => self.normal_key(client, key, char),
         }
+    }
+
+    /// A key in Normal mode, with nothing pending.
+    fn normal_key(&mut self, client: usize, key: KeyEvent, char: Option<char>) -> Action {
+        let Some(view) = self.views.get_mut(&client) else {
+            return Action::Nothing;
+        };
+        view.message = None;
+        let half = (view.windows[view.focus].area.height as isize / 2).max(1);
+        let ctrl = key.modifiers == KeyModifiers::CONTROL;
+        match (key.code, char) {
+            (KeyCode::Char('l'), _) if ctrl => return Action::Refresh,
+            (KeyCode::Char('o'), _) if ctrl => self.back(client),
+            (KeyCode::Char('d'), _) if ctrl => return self.motion(client, Motion::Scroll(half)),
+            (KeyCode::Char('u'), _) if ctrl => return self.motion(client, Motion::Scroll(-half)),
+            (KeyCode::Enter, _) => self.open_under_cursor(client),
+            (KeyCode::Down, _) | (_, Some('j')) => return self.motion(client, Motion::Down(1)),
+            (KeyCode::Up, _) | (_, Some('k')) => return self.motion(client, Motion::Up(1)),
+            (KeyCode::Left, _) | (_, Some('h')) => return self.across(client, 'h'),
+            (KeyCode::Right, _) | (_, Some('l')) => return self.across(client, 'l'),
+            (_, Some(c @ ('0' | '$'))) => return self.across(client, c),
+            (_, Some(c @ ('w' | 'b' | 'e'))) => return self.motion(client, Motion::Word(c)),
+            (_, Some('G')) => return self.motion(client, Motion::Row(usize::MAX)),
+            (_, Some('i' | 'a')) => match (view.focus, &view.shown, view.tab) {
+                (MAIN, None, Some(_)) => view.mode = Mode::Agent,
+                (MAIN, Some(_), _) => view.message = Some("This is for reading".into()),
+                _ => {}
+            },
+            (_, Some(':')) => view.command = Some(String::new()),
+            (_, Some(c @ ('g' | ']' | '['))) => view.pending = Some(c),
+            (_, Some('-')) => self.tree_up(client),
+            _ => {}
+        }
+        Action::Redraw
     }
 
     fn send_key(&mut self, client: usize, key: KeyEvent) -> Action {
@@ -299,9 +551,55 @@ impl App {
         Action::Nothing
     }
 
+    /// Move the cursor in the focused window.
+    fn motion(&mut self, client: usize, motion: Motion) -> Action {
+        let Some(view) = self.views.get_mut(&client) else {
+            return Action::Nothing;
+        };
+        let tab = view
+            .tab
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let focus = view.focus;
+        let mut window = view.windows[focus];
+        if let Some(buffer) = view.buffer(tab, focus) {
+            window.apply(motion, &buffer);
+        }
+        view.windows[focus] = window;
+        Action::Redraw
+    }
+
+    /// `h`, `l`, `0` or `$`. A diff's rows have no text for the cursor to
+    /// move along; these slide the text instead, as in vim when lines are
+    /// not wrapped.
+    fn across(&mut self, client: usize, key: char) -> Action {
+        let Some(view) = self.views.get_mut(&client) else {
+            return Action::Nothing;
+        };
+        let window = view.windows[MAIN];
+        if view.focus == MAIN
+            && let Some(Shown::Diff(diff, _)) = &mut view.shown
+        {
+            let by = match key {
+                'h' => -1,
+                'l' => 1,
+                '0' => isize::MIN,
+                _ => isize::MAX,
+            };
+            diff.slide(by, window.row, window.area.width);
+            return Action::Redraw;
+        }
+        let motion = match key {
+            'h' => Motion::Left,
+            'l' => Motion::Right,
+            '0' => Motion::LineStart,
+            _ => Motion::LineEnd,
+        };
+        self.motion(client, motion)
+    }
+
     /// Show the tab `by` places along, going round at either end.
     fn step(&mut self, client: usize, by: isize) -> Action {
-        let Some(view) = self.views.get_mut(&client) else {
+        let Some(view) = self.views.get(&client) else {
             return Action::Nothing;
         };
         let count = self.tabs.len() as isize;
@@ -312,9 +610,166 @@ impl App {
             return Action::Nothing;
         };
         let next = (at as isize + by).rem_euclid(count) as usize;
-        view.tab = Some(self.tabs[next].id);
-        self.fit(client);
+        let id = self.tabs[next].id;
+        self.show_tab(client, Some(id));
+        // Moving between tabs is reading, as in vim.
+        if let Some(view) = self.views.get_mut(&client) {
+            view.mode = Mode::Normal;
+        }
         Action::Redraw
+    }
+
+    /// Act on the row under the cursor in the side column: a folder opens
+    /// or closes, a file is shown, a change shows its diff.
+    fn open_under_cursor(&mut self, client: usize) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        if view.focus != SIDE {
+            return;
+        }
+        let row = view.windows[SIDE].row;
+        match view.side {
+            Side::Files => {
+                let Some(entry) = view.tree.entry(row) else {
+                    return;
+                };
+                let (path, is_dir) = (entry.path.clone(), entry.is_dir);
+                match is_dir {
+                    true => view.tree.toggle(&path),
+                    false => self.open_file(client, &path),
+                }
+            }
+            Side::Changes => self.show_diff(client, row),
+        }
+    }
+
+    /// Show a file's text in the main window, and go to it to read.
+    fn open_file(&mut self, client: usize, path: &Path) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        match File::open(path) {
+            Ok(file) => show(view, Shown::File(file), 0),
+            Err(err) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                view.message = Some(format!("Cannot open {name}: {err}"));
+            }
+        }
+    }
+
+    /// Show the diff of the change on this row of the list, from its first
+    /// change. It is plain until it is read again off to the side, in color.
+    fn show_diff(&mut self, client: usize, row: usize) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        let tab = view
+            .tab
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let Some((git, change)) = tab.and_then(|tab| {
+            let git = tab.changes.git.as_ref()?;
+            Some((git, tab.changes.change(row)?.clone()))
+        }) else {
+            return;
+        };
+        let (root, against) = (git.root.clone(), git.against.clone());
+        let diff = Diff::new(
+            change.clone(),
+            git::diff(&root, &change, against.as_deref()),
+        );
+        let start = diff.first_change();
+        show(view, Shown::Diff(diff, root), start);
+    }
+
+    /// In a diff, go to the next run of changes or the one before, and past
+    /// either end of the file's, to the next file's or the one before.
+    fn hunk(&mut self, client: usize, forward: bool) -> Action {
+        let Some(view) = self.views.get_mut(&client) else {
+            return Action::Nothing;
+        };
+        let Some(Shown::Diff(diff, _)) = &view.shown else {
+            return Action::Redraw;
+        };
+        if let Some(row) = diff.hunk(view.windows[MAIN].row, forward) {
+            view.focus = MAIN;
+            return self.motion(client, Motion::Row(row));
+        }
+        let file = diff.file.clone();
+        let tab = view
+            .tab
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let Some(changes) = tab.map(|tab| &tab.changes) else {
+            return Action::Redraw;
+        };
+        let at = (1..changes.line_count()).find(|&row| changes.change(row) == Some(&file));
+        let to = at.and_then(|at| {
+            if forward {
+                at.checked_add(1)
+            } else {
+                at.checked_sub(1)
+            }
+        });
+        match to.filter(|&to| changes.change(to).is_some()) {
+            Some(row) => {
+                self.show_diff(client, row);
+                if let Some(view) = self.views.get_mut(&client) {
+                    view.windows[SIDE].row = row;
+                }
+            }
+            None => view.message = Some("No more changes".into()),
+        }
+        Action::Redraw
+    }
+
+    /// Back from a file or diff to the agent, as from a jump in vim.
+    fn back(&mut self, client: usize) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        if view.shown.take().is_some() || view.focus != MAIN {
+            view.focus = MAIN;
+            if view.tab.is_some() {
+                view.mode = Mode::Agent;
+            }
+        }
+    }
+
+    /// In the files: list the folder above, with the cursor on where we were.
+    fn tree_up(&mut self, client: usize) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        if view.focus == SIDE
+            && view.side == Side::Files
+            && let Some(row) = view.tree.go_up()
+        {
+            let window = &mut view.windows[SIDE];
+            (window.row, window.col) = (row, 0);
+        }
+    }
+
+    fn show_in_side(&mut self, client: usize, side: Side) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        if view.side != side {
+            view.side = side;
+            let window = &mut view.windows[SIDE];
+            (window.row, window.col, window.top) = (0, 0, 0);
+        }
+        self.open_side(client, true);
+    }
+
+    /// Show the side column and go to it, or close it and go back to the
+    /// main window; the agent takes the room that is left.
+    fn open_side(&mut self, client: usize, open: bool) {
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        view.side_open = open;
+        view.focus = if open { SIDE } else { MAIN };
+        self.fit(client);
     }
 
     fn on_command_key(&mut self, client: usize, key: KeyEvent) -> Action {
@@ -344,18 +799,36 @@ impl App {
     fn run(&mut self, client: usize, line: &str) -> Action {
         let line = line.trim();
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let shown = self.views.get(&client).and_then(|view| view.tab);
+        let Some(view) = self.views.get(&client) else {
+            return Action::Nothing;
+        };
+        let (shown_tab, reading) = (view.tab, view.shown.is_some());
         let message = match word {
             "" => None,
-            "q" | "quit" | "tabclose" => match shown {
+            // A file or diff is closed first; then the client leaves, and
+            // the agents keep running.
+            "q" | "quit" if reading => {
+                self.back(client);
+                None
+            }
+            "q" | "quit" => return Action::Detach,
+            "tabclose" => match shown_tab {
                 Some(id) => {
                     self.close(id);
                     None
                 }
                 None => Some("no tab to close".to_string()),
             },
+            "files" => {
+                self.show_in_side(client, Side::Files);
+                None
+            }
+            "changes" => {
+                self.show_in_side(client, Side::Changes);
+                None
+            }
             "tabnew" => {
-                let here = shown
+                let here = shown_tab
                     .and_then(|id| self.tab(id))
                     .map(|tab| tab.cwd.clone())
                     .or_else(|| std::env::current_dir().ok())
@@ -400,6 +873,136 @@ impl App {
         }
     }
 
+    /// Every half second: ask git again where something may have changed,
+    /// and read again the files clients are reading. Whether anything on
+    /// screen changed.
+    pub fn tick(&mut self) -> bool {
+        let mut changed = false;
+        for view in self.views.values_mut() {
+            if let Some(Shown::File(file)) = &view.shown
+                && let Some(file) = file.reread()
+            {
+                view.shown = Some(Shown::File(file));
+                changed = true;
+            }
+        }
+        let ids: Vec<usize> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in ids {
+            self.ask_git(id);
+        }
+        if changed {
+            self.sync_all();
+        }
+        changed
+    }
+
+    /// Ask git about tab `id`'s repository, off to the side, if it may have
+    /// changed and git is not being asked already. Diffs that clients show
+    /// of it are read again, and colored where they changed.
+    fn ask_git(&mut self, id: usize) {
+        // A diff not yet colored is waiting for this.
+        let plain = self.views.values().any(|view| {
+            view.tab == Some(id)
+                && matches!(&view.shown, Some(Shown::Diff(diff, _)) if diff.stamp == 0)
+        });
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        tab.age += 1;
+        let limit = if tab.watch.is_some() {
+            WATCHED_AGE
+        } else {
+            UNWATCHED_AGE
+        };
+        tab.stale |= tab.age >= limit || plain;
+        if tab.asking || !tab.stale {
+            return;
+        }
+        (tab.asking, tab.stale, tab.age) = (true, false, 0);
+        let against = tab.changes.git.as_ref().and_then(|git| git.against.clone());
+        let shown: Vec<_> = self
+            .views
+            .iter()
+            .filter(|(_, view)| view.tab == Some(id))
+            .filter_map(|(client, view)| match &view.shown {
+                Some(Shown::Diff(diff, root)) => {
+                    Some((*client, root.clone(), diff.file.clone(), diff.stamp))
+                }
+                _ => None,
+            })
+            .collect();
+        let (cwd, news) = (tab.cwd.clone(), self.news.clone());
+        std::thread::spawn(move || {
+            let git = git::probe(&cwd, None);
+            // Only diffs that differ from those shown are worth coloring.
+            let diffs = shown
+                .into_iter()
+                .filter_map(|(client, root, file, stamp)| {
+                    let lines = git::diff(&root, &file, against.as_deref());
+                    (diff::stamp(&lines) != stamp).then(|| (client, Diff::highlighted(file, lines)))
+                })
+                .collect();
+            let _ = news.send(News::Git {
+                tab: id,
+                git,
+                diffs,
+            });
+        });
+    }
+
+    /// Take in work done off to the side. Whether anything on screen changed.
+    pub fn on_news(&mut self, news: News) -> bool {
+        match news {
+            News::Git {
+                tab: id,
+                git,
+                diffs,
+            } => {
+                let sender = self.news.clone();
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+                    return false;
+                };
+                tab.asking = false;
+                // The whole repository is watched, or outside one, the folder.
+                let root = git.as_ref().map_or(tab.cwd.clone(), |git| git.root.clone());
+                if tab.watched.as_ref() != Some(&root) {
+                    let report = move |change| {
+                        let _ = sender.send(News::Files { tab: id, change });
+                    };
+                    tab.watch = Watch::new(&root, report);
+                    tab.watched = Some(root);
+                }
+                tab.changes.git = git;
+                for (client, new) in diffs {
+                    if let Some(view) = self.views.get_mut(&client)
+                        && view.tab == Some(id)
+                        && let Some(Shown::Diff(diff, _)) = &mut view.shown
+                        && diff.file == new.file
+                    {
+                        let shift = diff.shift;
+                        *diff = new;
+                        diff.shift = shift;
+                    }
+                }
+            }
+            News::Files { tab: id, change } => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+                    return false;
+                };
+                tab.stale = true;
+                // New folders are watched once git has been asked again.
+                if change == watch::Change::Directories {
+                    tab.watched = None;
+                }
+                for view in self.views.values_mut().filter(|v| v.tab == Some(id)) {
+                    view.tree.rescan();
+                }
+            }
+        }
+        self.sync_all();
+        true
+    }
+
     pub fn report(&mut self, args: Vec<String>) {
         self.reports.push(args.join(" "));
         let excess = self.reports.len().saturating_sub(5);
@@ -418,13 +1021,14 @@ impl App {
     }
 }
 
-/// The agent's share of a client's screen: all but the tab row and the
-/// command row.
-pub fn agent_size(size: Size) -> Size {
-    Size {
-        cols: size.cols.max(1),
-        rows: size.rows.saturating_sub(2).max(1),
-    }
+/// Put a file or diff in a client's main window with the cursor on `row`,
+/// and go there to read it.
+fn show(view: &mut View, shown: Shown, row: usize) {
+    view.shown = Some(shown);
+    view.focus = MAIN;
+    view.mode = Mode::Normal;
+    let window = &mut view.windows[MAIN];
+    (window.row, window.col, window.top) = (row, 0, row.saturating_sub(3));
 }
 
 fn folder_name(path: &Path) -> String {
@@ -447,35 +1051,86 @@ fn folder(here: &Path, typed: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::tests::fixture;
     use tokio::sync::mpsc;
 
-    const SIZE: Size = Size { cols: 80, rows: 24 };
+    const SIZE: Size = Size {
+        cols: 100,
+        rows: 24,
+    };
 
     fn app() -> App {
-        App::new(("cat".into(), Vec::new()), mpsc::unbounded_channel().0)
+        let (events, news) = (mpsc::unbounded_channel().0, mpsc::unbounded_channel().0);
+        App::new(("cat".into(), Vec::new()), events, news)
     }
 
     fn press(app: &mut App, client: usize, code: KeyCode, modifiers: KeyModifiers) -> Action {
         app.on_event(client, &Event::Key(KeyEvent::new(code, modifiers)))
     }
 
-    fn type_keys(app: &mut App, client: usize, keys: &str) {
+    /// Keys as typed: `^` is Ctrl-w and `\n` is Enter.
+    fn keys(app: &mut App, client: usize, keys: &str) {
         for c in keys.chars() {
-            press(app, client, KeyCode::Char(c), KeyModifiers::NONE);
+            let (code, mods) = match c {
+                '^' => (KeyCode::Char('w'), KeyModifiers::CONTROL),
+                '\n' => (KeyCode::Enter, KeyModifiers::NONE),
+                c => (KeyCode::Char(c), KeyModifiers::NONE),
+            };
+            press(app, client, code, mods);
         }
     }
 
-    fn ctrl_w(app: &mut App, client: usize) {
-        press(app, client, KeyCode::Char('w'), KeyModifiers::CONTROL);
+    fn command(app: &mut App, client: usize, line: &str) {
+        keys(app, client, &format!(":{line}\n"));
     }
 
-    fn command(app: &mut App, client: usize, line: &str) {
-        type_keys(app, client, &format!(":{line}"));
-        press(app, client, KeyCode::Enter, KeyModifiers::NONE);
+    fn view(app: &App, client: usize) -> &View {
+        app.view(client).unwrap()
     }
 
     fn shown(app: &App, client: usize) -> Option<usize> {
-        app.view(client).unwrap().tab
+        view(app, client).tab
+    }
+
+    /// An app whose first tab is in `root`.
+    fn app_in(root: &Path) -> App {
+        let mut app = app();
+        app.attach(0, SIZE);
+        keys(&mut app, 0, &format!("^N:tabnew {}\n", root.display()));
+        let first = app.tabs[0].id;
+        app.close(first);
+        app
+    }
+
+    /// The side row the cursor is on.
+    fn side_row(app: &App, client: usize) -> String {
+        let view = view(app, client);
+        let tab = view.tab.and_then(|id| app.tab(id));
+        view.buffer(tab, SIDE)
+            .unwrap()
+            .line_text(view.windows[SIDE].row)
+    }
+
+    #[test]
+    fn the_screen_is_split_into_tabs_main_side_and_bottom() {
+        let split = areas(SIZE, true);
+        assert_eq!(split.tabs, Rect::new(0, 0, 68, 1));
+        assert_eq!(split.main, Rect::new(0, 1, 68, 22));
+        assert_eq!(split.side, Rect::new(69, 0, 31, 24));
+        assert_eq!(split.list, Rect::new(70, 0, 29, 23));
+        assert_eq!(split.bottom, Rect::new(0, 23, 68, 1));
+        assert_eq!(agent_size(SIZE, true), Size { cols: 68, rows: 22 });
+        // Closed, the main window has the whole width.
+        assert_eq!(
+            agent_size(SIZE, false),
+            Size {
+                cols: 100,
+                rows: 22
+            }
+        );
+        // A narrow screen has no side column.
+        let narrow = areas(Size { cols: 59, rows: 24 }, true);
+        assert!(narrow.side.is_empty() && narrow.main.width == 59);
     }
 
     #[test]
@@ -483,7 +1138,7 @@ mod tests {
         let mut app = app();
         app.attach(0, SIZE);
         assert_eq!(app.tabs.len(), 1);
-        assert_eq!(app.view(0).unwrap().mode, Mode::Agent);
+        assert!(view(&app, 0).typing());
         assert_eq!(
             app.summary().split(", ").nth(2),
             Some("1 client(s) attached")
@@ -491,88 +1146,185 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_w_leads_to_normal_mode_or_detaching() {
+    fn ctrl_w_leads_to_normal_mode_the_side_column_or_detaching() {
         let mut app = app();
         app.attach(0, SIZE);
-        ctrl_w(&mut app, 0);
+        keys(&mut app, 0, "^");
         assert_eq!(
             press(&mut app, 0, KeyCode::Char('d'), KeyModifiers::NONE),
             Action::Detach
         );
-        ctrl_w(&mut app, 0);
-        type_keys(&mut app, 0, "N");
-        assert_eq!(app.view(0).unwrap().mode, Mode::Normal);
-        type_keys(&mut app, 0, "i");
-        assert_eq!(app.view(0).unwrap().mode, Mode::Agent);
+        keys(&mut app, 0, "^N");
+        assert_eq!(view(&app, 0).mode, Mode::Normal);
+        keys(&mut app, 0, "i");
+        assert!(view(&app, 0).typing());
+        keys(&mut app, 0, "^l");
+        assert_eq!(
+            (view(&app, 0).focus, view(&app, 0).mode),
+            (SIDE, Mode::Normal)
+        );
+        keys(&mut app, 0, "^h");
+        assert_eq!(view(&app, 0).focus, MAIN);
     }
 
     #[test]
-    fn tabs_open_switch_and_close() {
+    fn the_side_column_starts_open_and_ctrl_w_c_closes_it() {
         let mut app = app();
         app.attach(0, SIZE);
-        ctrl_w(&mut app, 0);
-        type_keys(&mut app, 0, "N");
-        command(&mut app, 0, "tabnew /tmp");
-        let [first, second] = [app.tabs[0].id, app.tabs[1].id];
-        assert_eq!(shown(&app, 0), Some(second));
-        assert_eq!(app.tabs[1].name, "tmp");
-        assert_eq!(app.view(0).unwrap().mode, Mode::Agent);
-
-        ctrl_w(&mut app, 0);
-        type_keys(&mut app, 0, "Ngt");
-        assert_eq!(shown(&app, 0), Some(first));
-        type_keys(&mut app, 0, "gT");
-        assert_eq!(shown(&app, 0), Some(second));
-
-        command(&mut app, 0, "q");
-        assert_eq!(app.tabs.len(), 1);
-        assert_eq!(shown(&app, 0), Some(first));
-        command(&mut app, 0, "q");
-        assert_eq!(shown(&app, 0), None);
-        assert_eq!(app.view(0).unwrap().mode, Mode::Normal);
+        let width = |app: &App| view(app, 0).windows[MAIN].area.width;
+        assert_eq!(width(&app), 68);
+        keys(&mut app, 0, "^l^c");
+        assert_eq!((view(&app, 0).focus, width(&app)), (MAIN, 100));
+        command(&mut app, 0, "changes");
+        assert!(view(&app, 0).side_open);
     }
 
     #[test]
-    fn each_client_looks_at_its_own_tab() {
+    fn enter_in_the_files_opens_folders_and_shows_files() {
+        let root = fixture("app-files");
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^l");
+        assert_eq!(side_row(&app, 0), crate::tree::title(&root));
+        // Folders start open; Enter on `b` closes it.
+        while side_row(&app, 0) != "b/" {
+            keys(&mut app, 0, "j");
+        }
+        keys(&mut app, 0, "j");
+        assert_eq!(side_row(&app, 0), "  d/");
+        keys(&mut app, 0, "k\nj");
+        assert_eq!(side_row(&app, 0), ".hidden");
+        keys(&mut app, 0, "G");
+        assert_eq!(side_row(&app, 0).trim(), "a.txt");
+        keys(&mut app, 0, "\n");
+        let view = view(&app, 0);
+        assert_eq!(view.focus, MAIN);
+        let Some(Shown::File(file)) = &view.shown else {
+            panic!("no file shown");
+        };
+        assert_eq!(file.line_text(0), "hello");
+
+        // Ctrl-o goes back to the agent; `-` lists the folder above.
+        press(&mut app, 0, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        assert!(app.view(0).unwrap().typing());
+        keys(&mut app, 0, "^l-");
+        assert_eq!(app.view(0).unwrap().tree.root, root.parent().unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn q_closes_a_file_then_leaves_and_tabclose_closes_the_tab() {
+        let root = fixture("app-q");
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^lG\n");
+        assert!(view(&app, 0).shown.is_some());
+        command(&mut app, 0, "q");
+        assert!(view(&app, 0).shown.is_none());
+        keys(&mut app, 0, "^N:q");
+        let enter = press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((enter, app.tabs.len()), (Action::Detach, 1));
+        command(&mut app, 0, "tabclose");
+        assert!(app.tabs.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_side_column_shows_the_changes_or_the_files() {
         let mut app = app();
         app.attach(0, SIZE);
-        ctrl_w(&mut app, 0);
-        type_keys(&mut app, 0, "N");
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "changes");
+        assert_eq!(view(&app, 0).side, Side::Changes);
+        command(&mut app, 0, "files");
+        assert_eq!(view(&app, 0).side, Side::Files);
+    }
+
+    #[test]
+    fn git_news_fills_the_changes_and_a_diff_opens_from_them() {
+        let root = fixture("app-changes");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap()
+        };
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "a.txt"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "first",
+        ]);
+        std::fs::write(root.join("a.txt"), "hello\nthere\n").unwrap();
+
+        let mut app = app_in(&root);
+        let id = app.tabs[0].id;
+        app.on_news(News::Git {
+            tab: id,
+            git: git::probe(&root, None),
+            diffs: Vec::new(),
+        });
+        keys(&mut app, 0, "^l");
+        command(&mut app, 0, "changes");
+        // Untracked files are listed too, by path.
+        keys(&mut app, 0, "jj");
+        assert_eq!(side_row(&app, 0), "M a.txt");
+        keys(&mut app, 0, "\n");
+        let Some(Shown::Diff(diff, _)) = &view(&app, 0).shown else {
+            panic!("no diff shown");
+        };
+        assert_eq!(diff.file.path, "a.txt");
+        // The diff opens on its one change, so ]c goes to the next file.
+        keys(&mut app, 0, "]c");
+        let Some(Shown::Diff(diff, _)) = &view(&app, 0).shown else {
+            panic!("no diff shown");
+        };
+        assert_eq!(diff.file.path, "b/c.txt");
+        // The last file has no other after it.
+        keys(&mut app, 0, "]c]c");
+        assert_eq!(view(&app, 0).message.as_deref(), Some("No more changes"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn each_client_looks_at_its_own_tab_and_side() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        keys(&mut app, 0, "^N");
         command(&mut app, 0, "tabnew");
         let [first, second] = [app.tabs[0].id, app.tabs[1].id];
         // A new client shows the tab looked at last, then goes its own way.
-        app.attach(1, Size { cols: 60, rows: 20 });
+        app.attach(1, Size { cols: 80, rows: 20 });
         assert_eq!(shown(&app, 1), Some(second));
-        ctrl_w(&mut app, 1);
-        type_keys(&mut app, 1, "Ngt");
+        keys(&mut app, 1, "^Ngt");
         assert_eq!(shown(&app, 1), Some(first));
         assert_eq!(shown(&app, 0), Some(second));
+        command(&mut app, 1, "changes");
+        assert_eq!(view(&app, 0).side, Side::Files);
         // What one client is typing is its own.
-        type_keys(&mut app, 1, ":tab");
-        assert_eq!(app.view(0).unwrap().command, None);
+        keys(&mut app, 1, ":tab");
+        assert_eq!(view(&app, 0).command, None);
     }
 
     #[test]
     fn a_bad_command_or_folder_says_so() {
         let mut app = app();
         app.attach(0, SIZE);
-        ctrl_w(&mut app, 0);
-        type_keys(&mut app, 0, "N");
+        keys(&mut app, 0, "^N");
         command(&mut app, 0, "nope");
         assert_eq!(
-            app.view(0).unwrap().message.as_deref(),
+            view(&app, 0).message.as_deref(),
             Some("not a command: nope")
         );
         command(&mut app, 0, "tabnew /no/such/folder");
         assert_eq!(app.tabs.len(), 1);
-        assert!(
-            app.view(0)
-                .unwrap()
-                .message
-                .as_deref()
-                .unwrap()
-                .starts_with("no such folder")
-        );
+        let message = view(&app, 0).message.as_deref().unwrap();
+        assert!(message.starts_with("no such folder"));
     }
 
     #[test]
@@ -584,7 +1336,7 @@ mod tests {
         assert_eq!(app.on_term_event(id + 7, TermEvent::Exit), Action::Nothing);
         assert_eq!(app.on_term_event(id, TermEvent::Exit), Action::Redraw);
         assert!(app.tabs.is_empty());
-        let view = app.view(0).unwrap();
+        let view = view(&app, 0);
         assert_eq!(view.mode, Mode::Normal);
         assert!(
             view.message

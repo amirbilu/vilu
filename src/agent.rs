@@ -1,13 +1,13 @@
-//! The agents vilu2 knows: what starts each one, and what resumes a
-//! conversation with it.
+//! What a new tab runs.
 
 use std::env;
 
-/// The program a new session runs, and its arguments: Claude Code, unless
-/// `VILU2_AGENT` names another command line, run by the shell.
+/// The program a new tab runs, and its arguments: your shell, as in tmux.
+/// `$SHELL`, or `/bin/sh` without one.
 pub fn command() -> (String, Vec<String>) {
-    match env::var("VILU2_AGENT") {
-        Ok(line) if !line.trim().is_empty() => ("sh".into(), vec!["-c".into(), line]),
-        _ => ("claude".into(), Vec::new()),
-    }
+    let shell = env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.trim().is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    (shell, Vec::new())
 }

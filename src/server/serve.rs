@@ -65,7 +65,12 @@ async fn serve() -> Result {
     let mut next_id = 0;
     // What the agents' terminals say: their screen changed, or they ended.
     let (said, mut saying) = mpsc::unbounded_channel();
-    let mut app = App::new(agent::command(), said);
+    // What is done off to the side: git asked, files changing.
+    let (news, mut hearing_news) = mpsc::unbounded_channel();
+    let mut app = App::new(agent::command(), said, news);
+    // Git and files being read are looked after this often.
+    let mut slow = interval(Duration::from_millis(500));
+    slow.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // At most this often a frame is drawn, however fast things change.
     let mut tick = interval(Duration::from_millis(16));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -106,11 +111,29 @@ async fn serve() -> Result {
                         }
                         mark_stale(&mut clients);
                     }
+                    Action::Refresh => {
+                        if let Some(display) = clients.get_mut(&id).and_then(|c| c.display.as_mut()) {
+                            let area = display.terminal.get_frame().area();
+                            if let Ok(fresh) = Display::new(area.width, area.height) {
+                                *display = fresh;
+                            }
+                        }
+                    }
                     Action::Stop => break,
                 }
             }
             Some((terminal, event)) = saying.recv() => {
                 if app.on_term_event(terminal, event) == Action::Redraw {
+                    mark_stale(&mut clients);
+                }
+            }
+            Some(news) = hearing_news.recv() => {
+                if app.on_news(news) {
+                    mark_stale(&mut clients);
+                }
+            }
+            _ = slow.tick() => {
+                if app.tick() {
                     mark_stale(&mut clients);
                 }
             }
@@ -290,7 +313,11 @@ mod tests {
         let (heard, _hearing) = mpsc::unbounded_channel();
         let (ours, _theirs) = UnixStream::pair().unwrap();
         let mut clients = HashMap::from([(0, connect(0, ours, heard))]);
-        let mut app = App::new(("cat".into(), Vec::new()), mpsc::unbounded_channel().0);
+        let mut app = App::new(
+            ("cat".into(), Vec::new()),
+            mpsc::unbounded_channel().0,
+            mpsc::unbounded_channel().0,
+        );
         let resize = ToServer::Event(Event::Resize(90, 20));
         assert_eq!(hear(&mut app, &mut clients, 0, resize), Action::Nothing);
         assert!(clients[&0].display.is_none());

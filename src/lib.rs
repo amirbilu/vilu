@@ -2,13 +2,17 @@
 
 mod agent;
 mod app;
+mod changes;
 mod command;
 mod config;
 mod diff;
+mod file;
 mod git;
+mod highlight;
 pub mod server;
 mod session;
 mod state;
+mod theme;
 mod tree;
 mod ui;
 mod vim;

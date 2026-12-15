@@ -4,24 +4,37 @@ A vim-inspired multiplexer for coding agents: sessions in tabs, each with its
 files and changes beside it, kept running in a background server when the
 window closes.
 
-So far: agents in tabs, kept running by the server. Each terminal attached
-to it looks at its own tab.
+So far: agents in tabs, kept running by the server, with the files or the
+git changes in a column on the right; a file or a side-by-side diff opens in
+place of the agent. Each terminal attached to it looks at its own tab.
+The bottom row is a statusline in the manner of lualine: AGENT at its
+left end means keys go to the agent.
 
 ```
-vilu2                 attach, starting the server and an agent if needed
+vilu2                 attach, starting the server and a tab if needed;
+                      a tab runs your $SHELL, where you start an agent
 vilu2 ls              what the server holds
 vilu2 kill            stop the server, and every agent with it
-VILU2_AGENT='codex'   run another agent, as a shell command line
 
 AGENT mode            keys go to the agent
   Ctrl-w N            to NORMAL mode
+  Ctrl-w l  Ctrl-w h  to the side column, opening it, and back
   Ctrl-w d            leave; the agents keep running
   Ctrl-w Ctrl-w       a Ctrl-w for the agent
 NORMAL mode
   i                   back to the agent
   gt  gT              next and previous tab
+  j k G gg  Ctrl-d/u  move, as in vim
+  Enter               in the side column: open a folder, file or diff
+  -                   the folder above
+  ]c  [c              next and previous change, on to the next file
+  Ctrl-o              back to the agent from a file or diff
+  Ctrl-w c            in the side column: close it
+  :files  :changes    what the side column shows, opening it
   :tabnew [folder]    a new agent, in that folder
-  :q                  close the tab, and its agent
+  :q                  close the file or diff, else leave as Ctrl-w d does
+  :tabclose           close the tab, and stop its agent
+  Ctrl-l              draw the screen again
 ```
 
 The socket is `/tmp/vilu2-<uid>/socket`, in a folder only you can open.
@@ -46,9 +59,9 @@ src/
     window.rs          a buffer shown in an area of the screen
     keys.rs            key names, and the keys a config maps to actions
   ui/                drawing the screen, and nothing else
-    tabs.rs            the row of sessions, and the mode
+    tabs.rs            the row of sessions
     windows.rs         the main and side windows
-    command_row.rs     the bottom row: `:` commands, `/` searches, messages
+    command_row.rs     the statusline, or a `:` command being typed
   session/           one tab
     terminal.rs        the pseudo-terminal an agent runs in, and its screen
     status.rs          working, waiting or idle, as the agent reports it

@@ -43,12 +43,23 @@ impl Drop for Server {
 }
 
 impl Server {
-    /// A server whose sessions run `agent`, a shell command line.
+    /// A server whose tabs run `agent`, a shell command line: it is put in
+    /// a script that stands for the shell, which is what a tab runs.
     fn start(socket: &Path, agent: &str) -> Server {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let folder = socket.parent().unwrap();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)
+            .unwrap();
+        let shell = folder.join("shell");
+        std::fs::write(&shell, format!("#!/bin/sh\n{agent}\n")).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         let child = Command::new(BINARY)
             .arg("__serve")
             .env("VILU2_SOCKET", socket)
-            .env("VILU2_AGENT", agent)
+            .env("SHELL", &shell)
             .spawn()
             .unwrap();
         let start = Instant::now();
@@ -196,11 +207,11 @@ async fn the_agent_takes_the_size_of_the_window() {
     let agent = "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done";
     let mut server = Server::start(&socket, agent);
     let mut window = attach(&socket, 70, 16).await;
-    // All but the tab row and the command row.
-    frames_until(&mut window, "14 70").await;
+    // All but the tab row, the statusline and the side column.
+    frames_until(&mut window, "14 38").await;
     let resize = Event::Resize(90, 20);
     send(&mut window, &ToServer::Event(resize)).await.unwrap();
-    frames_until(&mut window, "18 90").await;
+    frames_until(&mut window, "18 58").await;
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
