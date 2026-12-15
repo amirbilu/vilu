@@ -7,8 +7,11 @@ window closes.
 So far: agents in tabs, kept running by the server, with the files or the
 git changes in a column on the right; a file or a side-by-side diff opens in
 place of the agent. Each terminal attached to it looks at its own tab.
-The bottom row is a statusline in the manner of lualine: AGENT at its
-left end means keys go to the agent.
+A tab whose program rings the bell while you look elsewhere turns amber
+until you look at it; in Claude Code, `/config` → Notifications → Terminal
+Bell makes it ring when it stops for you.
+The bottom row is a statusline drawn like the tab row: AGENT at its left
+end means keys go to the program in the tab.
 
 ```
 vilu2                 attach, starting the server and a tab if needed;

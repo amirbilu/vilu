@@ -113,6 +113,9 @@ pub struct Tab {
     asking: bool,
     stale: bool,
     age: u32,
+    /// Its program rang the bell while out of sight: no client showed it,
+    /// or a file or diff covered it. Its tab stands out until it is seen.
+    pub rang: bool,
 }
 
 /// What one client sees and is typing.
@@ -345,6 +348,14 @@ impl App {
         let Some(view) = self.views.get_mut(&client) else {
             return;
         };
+        // What it shows has been seen.
+        if view.shown.is_none()
+            && let Some(tab) = view
+                .tab
+                .and_then(|id| self.tabs.iter_mut().find(|t| t.id == id))
+        {
+            tab.rang = false;
+        }
         let tab = view
             .tab
             .and_then(|id| self.tabs.iter().find(|t| t.id == id));
@@ -391,6 +402,7 @@ impl App {
                     asking: false,
                     stale: true,
                     age: 0,
+                    rang: false,
                 });
                 self.show_tab(client, Some(id));
             }
@@ -866,6 +878,14 @@ impl App {
                 self.close(id);
                 Action::Redraw
             }
+            TermEvent::Bell => {
+                let seen = self
+                    .views
+                    .values()
+                    .any(|view| view.tab == Some(id) && view.shown.is_none());
+                tab.rang |= !seen;
+                Action::Redraw
+            }
             event => match tab.terminal.answer(event) {
                 true => Action::Redraw,
                 false => Action::Nothing,
@@ -1325,6 +1345,31 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         let message = view(&app, 0).message.as_deref().unwrap();
         assert!(message.starts_with("no such folder"));
+    }
+
+    #[test]
+    fn a_bell_out_of_sight_marks_the_tab_until_it_is_seen() {
+        let root = fixture("app-bell");
+        let mut app = app_in(&root);
+        let first = app.tabs[0].id;
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "tabnew");
+        let second = app.tabs[1].id;
+        let rang = |app: &App| app.tabs.iter().map(|tab| tab.rang).collect::<Vec<_>>();
+        // The tab in view rings: it is seen. The other rings: it is marked.
+        app.on_term_event(second, TermEvent::Bell);
+        app.on_term_event(first, TermEvent::Bell);
+        assert_eq!(rang(&app), [true, false]);
+        // Going to it is seeing it.
+        keys(&mut app, 0, "^NgT");
+        assert_eq!(rang(&app), [false, false]);
+        // A file over the program hides it too, until Ctrl-o.
+        keys(&mut app, 0, "^lG\n");
+        app.on_term_event(first, TermEvent::Bell);
+        assert_eq!(rang(&app), [true, false]);
+        press(&mut app, 0, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        assert_eq!(rang(&app), [false, false]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
