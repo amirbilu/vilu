@@ -9,10 +9,7 @@ use std::{
 };
 
 use crossterm::{
-    event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        EventStream,
-    },
+    event::{DisableBracketedPaste, EnableBracketedPaste, EventStream},
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -150,12 +147,7 @@ impl Screen {
     fn enter() -> io::Result<Screen> {
         terminal::enable_raw_mode()?;
         let screen = Screen;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste
-        )?;
+        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
         Ok(screen)
     }
 }
@@ -166,7 +158,6 @@ impl Drop for Screen {
         let _ = execute!(
             stdout,
             DisableBracketedPaste,
-            DisableMouseCapture,
             LeaveAlternateScreen,
             crossterm::cursor::Show
         );
