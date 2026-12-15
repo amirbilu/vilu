@@ -24,7 +24,7 @@ vilu2 kill            stop the server, and every agent with it
 
 AGENT mode            keys go to the agent
   Ctrl-w N            to NORMAL mode
-  Ctrl-w l  Ctrl-w h  to the side column, opening it, and back
+  Ctrl-w l  Ctrl-w h  to the side column, opening it, and back (or arrows)
   Ctrl-w d            leave; the agents keep running
   Ctrl-w Ctrl-w       a Ctrl-w for the agent
 NORMAL mode
@@ -52,7 +52,7 @@ NORMAL mode
   :tabnew [folder]    a new tab, in that folder
   :worktree {branch}  a new tab in a git worktree of the branch, beside
                       the repository; the branch is made if it is new
-  :q                  close the file or diff, else leave as Ctrl-w d does
+  :q  :q!  :wq  :x    close the file or diff, else leave as Ctrl-w d does
   :tabclose           close the tab, and stop its agent
   Ctrl-l              draw the screen again
 ```

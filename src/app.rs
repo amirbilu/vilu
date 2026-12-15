@@ -561,8 +561,14 @@ impl App {
         }
         let count = std::mem::take(&mut view.count);
         let times = count.max(1);
+        // After Ctrl-w the arrows stand for h and l, as in vim.
+        let window_key = match key.code {
+            KeyCode::Left => Some('h'),
+            KeyCode::Right => Some('l'),
+            _ => char,
+        };
         match view.pending.take() {
-            Some('w') => match char {
+            Some('w') => match window_key {
                 Some('d') => Action::Detach,
                 Some('N') => {
                     view.mode = Mode::Normal;
@@ -1097,6 +1103,12 @@ impl App {
             return Action::Nothing;
         };
         match key.code {
+            KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => view.command = None,
+            // Other keys with Ctrl or Alt mean nothing here: not letters.
+            KeyCode::Char(_)
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {}
             KeyCode::Char(c) => command.push(c),
             // Backspace on nothing gives up, as Esc does.
             KeyCode::Backspace if command.len() <= 1 => view.command = None,
@@ -1175,11 +1187,11 @@ impl App {
             "" => None,
             // A file or diff is closed first; then the client leaves, and
             // the agents keep running.
-            "q" | "quit" if reading => {
+            "q" | "q!" | "quit" | "wq" | "x" if reading => {
                 self.back(client);
                 None
             }
-            "q" | "quit" => return Action::Detach,
+            "q" | "q!" | "quit" | "wq" | "x" => return Action::Detach,
             "tabclose" => match shown_tab {
                 Some(id) => {
                     self.close(id);
@@ -1595,6 +1607,37 @@ mod tests {
         );
         keys(&mut app, 0, "^h");
         assert_eq!(view(&app, 0).focus, MAIN);
+    }
+
+    #[test]
+    fn ctrl_w_arrows_move_as_h_and_l() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        keys(&mut app, 0, "^");
+        press(&mut app, 0, KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(view(&app, 0).focus, SIDE);
+        keys(&mut app, 0, "^");
+        press(&mut app, 0, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(view(&app, 0).focus, MAIN);
+    }
+
+    #[test]
+    fn the_command_line_takes_letters_only_and_quits_as_vim_does() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        keys(&mut app, 0, "^N:ta");
+        press(&mut app, 0, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        press(&mut app, 0, KeyCode::Char('x'), KeyModifiers::ALT);
+        assert_eq!(view(&app, 0).command.as_deref(), Some(":ta"));
+        press(&mut app, 0, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(view(&app, 0).command, None);
+        for quit in ["q!", "wq", "x"] {
+            keys(&mut app, 0, &format!(":{quit}"));
+            assert_eq!(
+                press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE),
+                Action::Detach
+            );
+        }
     }
 
     #[test]
