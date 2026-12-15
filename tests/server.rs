@@ -345,3 +345,32 @@ async fn the_tabs_open_last_time_reopen_and_are_saved_where_they_got_to() {
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[tokio::test]
+async fn a_tab_follows_its_shell_to_another_folder() {
+    let socket = socket("follow");
+    let mut server = Server::start(&socket, "exec sh");
+    let mut window = attach(&socket, 80, 16).await;
+    frames_until(&mut window, "1 vilu2").await;
+    type_text(&mut window, "cd /tmp").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    // The current tab's label is now the new folder's name: only what
+    // changed in it is sent, after its number.
+    let mut seen = String::new();
+    while !["48;5;110mtmp ", "48;5;110m 1 tmp "]
+        .iter()
+        .any(|label| seen.contains(label))
+    {
+        let message = tokio::time::timeout(Duration::from_secs(5), receive(&mut window)).await;
+        let Ok(Ok(Some(ToClient::Frame(bytes)))) = message else {
+            panic!("the tab did not follow, having seen {seen:?}");
+        };
+        seen.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    let listed = text(&run(&socket, &["ls"]));
+    assert!(listed.contains("1 tab(s)"), "{listed}");
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}

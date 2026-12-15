@@ -117,6 +117,9 @@ pub struct Tab {
     /// Its program rang the bell while out of sight: no client showed it,
     /// or a file or diff covered it. Its tab stands out until it is seen.
     pub rang: bool,
+    /// Its program printed since its folder was last looked at: a shell
+    /// that moved prints its prompt again.
+    printed: bool,
 }
 
 /// What one client sees and is typing.
@@ -436,6 +439,7 @@ impl App {
             stale: true,
             age: 0,
             rang: false,
+            printed: false,
         });
         Ok(id)
     }
@@ -1116,6 +1120,7 @@ impl App {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return Action::Nothing;
         };
+        tab.printed |= matches!(event, TermEvent::Wakeup);
         match event {
             TermEvent::ChildExit(_) | TermEvent::Exit => {
                 let name = tab.name.clone();
@@ -1140,6 +1145,31 @@ impl App {
         }
     }
 
+    /// Tab `id`'s shell is in `folder`: the tab follows, with its name, its
+    /// changes, and the files of clients that were showing its old folder.
+    /// Whether it had moved.
+    fn moved(&mut self, id: usize, folder: PathBuf) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return false;
+        };
+        if tab.cwd == folder {
+            return false;
+        }
+        let old = std::mem::replace(&mut tab.cwd, folder.clone());
+        tab.name = folder_name(&folder);
+        tab.stale = true;
+        for view in self.views.values_mut().filter(|view| view.tab == Some(id)) {
+            if view.tree.root == old {
+                view.tree = Tree::new(folder.clone());
+                view.windows[SIDE] = Window {
+                    area: view.windows[SIDE].area,
+                    ..Window::default()
+                };
+            }
+        }
+        true
+    }
+
     /// Every half second: ask git again where something may have changed,
     /// and read again the files clients are reading. Whether anything on
     /// screen changed.
@@ -1152,6 +1182,19 @@ impl App {
                 view.shown = Some(Shown::File(file));
                 changed = true;
             }
+        }
+        // Tabs whose shell may have moved: those that printed.
+        let moved: Vec<(usize, PathBuf)> = self
+            .tabs
+            .iter_mut()
+            .filter_map(|tab| {
+                std::mem::take(&mut tab.printed).then_some(())?;
+                Some((tab.id, tab.terminal.cwd()?))
+            })
+            .filter(|(_, now)| now.is_dir())
+            .collect();
+        for (id, folder) in moved {
+            changed |= self.moved(id, folder);
         }
         let ids: Vec<usize> = self.tabs.iter().map(|tab| tab.id).collect();
         for id in ids {

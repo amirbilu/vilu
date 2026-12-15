@@ -89,13 +89,19 @@ pub struct Terminal {
     size: Size,
     /// The program's process.
     pid: Option<u32>,
+    /// The folder its shell last said it is in, with OSC 7.
+    told: Arc<FairMutex<Option<PathBuf>>>,
 }
 
 impl Terminal {
     /// The folder the program is in now, as a shell is after `cd`: where
-    /// the system says, on systems that say.
+    /// the system says, on systems that say, or else where the shell last
+    /// said with OSC 7.
     pub fn cwd(&self) -> Option<PathBuf> {
-        std::fs::read_link(format!("/proc/{}/cwd", self.pid?)).ok()
+        let pid = self.pid?;
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok()
+            .or_else(|| self.told.lock().clone())
     }
 
     /// Run `program` with `args` in a new terminal, in `cwd`. What it says
@@ -119,7 +125,8 @@ impl Terminal {
         };
         let pty = tty::new(&options, size.window(), 0)?;
         let pid = pty.child().id();
-        let pty = Heard::new(pty, proxy.clone())?;
+        let told = Arc::new(FairMutex::new(None));
+        let pty = Heard::new(pty, proxy.clone(), told.clone())?;
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
             &size,
@@ -133,6 +140,7 @@ impl Terminal {
             sender: Some(sender),
             size,
             pid: Some(pid),
+            told,
         })
     }
 
@@ -151,6 +159,7 @@ impl Terminal {
             sender: None,
             size,
             pid: None,
+            told: Arc::new(FairMutex::new(None)),
         }
     }
 
@@ -318,15 +327,22 @@ struct Listening {
     file: File,
     osc: Osc,
     proxy: Proxy,
+    /// The folder the shell last said it is in, with OSC 7.
+    told: Arc<FairMutex<Option<PathBuf>>>,
 }
 
 impl Heard {
-    fn new(pty: tty::Pty, proxy: Proxy) -> io::Result<Heard> {
+    fn new(
+        pty: tty::Pty,
+        proxy: Proxy,
+        told: Arc<FairMutex<Option<PathBuf>>>,
+    ) -> io::Result<Heard> {
         let file = pty.file().try_clone()?;
         let reader = Listening {
             file,
             osc: Osc::default(),
             proxy,
+            told,
         };
         Ok(Heard { pty, reader })
     }
@@ -336,8 +352,10 @@ impl Read for Listening {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.file.read(buf)?;
         for &byte in &buf[..read] {
-            if self.osc.feed(byte) {
-                self.proxy.send_event(Event::Bell);
+            match self.osc.feed(byte) {
+                Some(Said::Notice) => self.proxy.send_event(Event::Bell),
+                Some(Said::Folder(folder)) => *self.told.lock() = Some(folder),
+                None => {}
             }
         }
         Ok(read)
@@ -411,14 +429,14 @@ enum OscState {
 
 impl Osc {
     /// Take the next byte; whether it ended a notification.
-    fn feed(&mut self, byte: u8) -> bool {
+    fn feed(&mut self, byte: u8) -> Option<Said> {
         use OscState::*;
         let (state, ended) = match (self.state, byte) {
             (Body, 0x07) => (Ground, true),
             (Body, 0x1b) => (BodyEscape, false),
             (Body, _) => {
                 // Its start is all that tells what it is.
-                if self.said.len() < 16 {
+                if self.said.len() < 4096 {
                     self.said.push(byte);
                 }
                 (Body, false)
@@ -432,8 +450,55 @@ impl Osc {
             _ => (Ground, false),
         };
         self.state = state;
-        ended && notifies(&self.said)
+        if !ended {
+            return None;
+        }
+        match () {
+            _ if notifies(&self.said) => Some(Said::Notice),
+            _ => folder(&self.said).map(Said::Folder),
+        }
     }
+}
+
+/// What an OSC said that is heard here.
+#[derive(Debug, PartialEq)]
+enum Said {
+    /// Asks for attention.
+    Notice,
+    /// The shell is in this folder: OSC 7.
+    Folder(PathBuf),
+}
+
+/// The folder in OSC 7's `7;file://host/path`, its path percent-encoded,
+/// or in kitty's `7;kitty-shell-cwd://host/path`, which is not.
+fn folder(said: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let said = said.strip_prefix(b"7;")?;
+    let (rest, encoded) = match said.strip_prefix(b"file://") {
+        Some(rest) => (rest, true),
+        None => (said.strip_prefix(b"kitty-shell-cwd://")?, false),
+    };
+    let path = &rest[rest.iter().position(|&b| b == b'/')?..];
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut at = 0;
+    while at < path.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (
+            path[at],
+            path.get(at + 1).copied().and_then(hex),
+            path.get(at + 2).copied().and_then(hex),
+        ) {
+            (b'%', Some(high), Some(low)) if encoded => {
+                bytes.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (byte, ..) => {
+                bytes.push(byte);
+                at += 1;
+            }
+        }
+    }
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
 }
 
 /// Whether an OSC saying `said` asks to notify: 9 (iTerm2), 777 (rxvt,
@@ -639,7 +704,10 @@ mod tests {
     fn notifications_are_heard_in_the_output() {
         let heard = |output: &[u8]| {
             let mut osc = Osc::default();
-            output.iter().filter(|&&byte| osc.feed(byte)).count()
+            output
+                .iter()
+                .filter(|&&byte| osc.feed(byte) == Some(Said::Notice))
+                .count()
         };
         assert_eq!(heard(b"\x1b]9;Claude is waiting\x07"), 1);
         assert_eq!(heard(b"x\x1b]777;notify;Done;ok\x1b\\y"), 1);
@@ -650,6 +718,25 @@ mod tests {
             0
         );
         assert_eq!(heard(b"\x1b]9;1 file left\x07"), 1);
+    }
+
+    #[test]
+    fn the_folder_a_shell_says_it_is_in_is_heard() {
+        let said = |output: &[u8]| {
+            let mut osc = Osc::default();
+            output.iter().filter_map(|&byte| osc.feed(byte)).last()
+        };
+        let folder = |path: &str| Some(Said::Folder(path.into()));
+        assert_eq!(
+            said(b"\x1b]7;file://host/home/me/my%20dir\x07"),
+            folder("/home/me/my dir")
+        );
+        assert_eq!(said(b"\x1b]7;file:///tmp\x1b\\"), folder("/tmp"));
+        assert_eq!(
+            said(b"\x1b]7;kitty-shell-cwd://host/a%b\x07"),
+            folder("/a%b")
+        );
+        assert_eq!(said(b"\x1b]7;http://host/x\x07"), None);
     }
 
     #[test]
