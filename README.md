@@ -1,130 +1,167 @@
-# vilu2
+<p align="center"><img src="assets/logo.png" alt="The vilu logo" width="160"></p>
 
-A vim-inspired multiplexer for coding agents: sessions in tabs, each with its
-files and changes beside it, kept running in a background server when the
-window closes.
+<p align="center"><b>A vim-inspired multiplexer for coding agents.</b></p>
 
-So far: agents in tabs, kept running by the server, with the files or the
-git changes in a column on the right; a file or a side-by-side diff opens in
-place of the agent. Each terminal attached to it looks at its own tab.
-A tab follows its shell: after `cd`, its name, files and changes are the
-new folder's.
-A tab whose program rings the bell, or sends a notification (OSC 9, 777
-or 99), while you look elsewhere turns amber until you look at it, and
-the bell goes on to your own terminal too. Claude Code does either when it
-stops for you: `/config` → Notifications.
-The bottom row is a statusline drawn like the tab row: TERMINAL at its left
-end means keys go to the program in the tab; elsewhere the cursor is a
-block, as in vim.
+Coding agents in tabs, each with its files and live diffs beside it, any line
+you pick ready to put in its prompt, and every tab telling you when its agent
+needs you. All in your terminal, with vim's modes and keys, kept running in a
+server when you close the window, as tmux keeps your shells.
 
-On Linux or macOS, the latest release, into `~/.local/bin`:
+**Run** agents side by side. **See** which one needs you. **Read** what it
+changed. **Point** at a line, and ask.
 
-```
+## Why vilu2
+
+- **Any agent, in its own interface.** Each tab is a real terminal running
+  your shell: start Claude Code, Codex, or anything else in it, as you would
+  anywhere. Nothing in vilu2 is tied to one agent.
+- **No agent waits unnoticed.** A tab shows a turning mark while its agent
+  works, and turns amber when it waits for you or finishes while you look
+  elsewhere. The bell goes on to your own terminal too.
+- **Kept running.** Close the window, or detach with `Ctrl-w d`: the agents
+  go on in the server. Attach from another terminal and they are there. After
+  a reboot your tabs come back, each in its folder.
+- **Live, side-by-side diffs.** Every change since your branch left `main`,
+  syntax highlighted, updating while the agent is still typing.
+- **Point, then ask.** `V` to pick lines, `y` to yank, `p` to put
+  `src/app.rs:3-5` in the agent's prompt.
+- **vim keys throughout.** Scrollback, files, changes, diffs: all buffers, all
+  moved through with the motions your hands already know.
+- **Small on purpose.** One binary, about 3,800 lines of Rust. No plugins, no
+  config needed.
+
+## Install
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu2/master/install.sh | sh
 ```
 
-`VILU2_VERSION=v0.1.0` picks another release, and `VILU2_INSTALL_DIR`
-another folder. Or build it with Rust: `cargo install --locked --path .`
+Needs `git`. Builds for Linux (x86-64, ARM) and macOS (Apple silicon, Intel);
+or with Rust, `cargo install --locked --path .` in a clone.
 
-A release is a tag that matches the version in `Cargo.toml`:
-`git tag v0.1.0 && git push origin v0.1.0` builds it for Linux and macOS,
-x86-64 and ARM, and publishes it once every build is on it.
+Then, to have Claude Code or Codex say what they are doing (see
+[Agents](#agents)):
 
-```
-vilu2                 attach, starting the server and a tab if needed;
-                      a tab runs your $SHELL, where you start an agent
-vilu2 ls              what the server holds, and what each agent does
-vilu2 kill            stop the server, and every agent with it
-vilu2 set-state S     from an agent's hooks: working, waiting or done
-vilu2 install-hooks A set claude's or codex's hooks to call set-state
-
-TERMINAL mode         keys go to the program in the tab
-  Ctrl-w N            to NORMAL mode
-  Ctrl-w l  Ctrl-w h  to the side column, opening it, and back (or arrows)
-  Ctrl-w d            leave; the agents keep running
-  Ctrl-w Ctrl-w       a Ctrl-w for the agent
-NORMAL mode
-  i                   back to TERMINAL mode
-                      on the agent, NORMAL mode reads its terminal: what
-                      scrolled off, then its screen; j k gg G Ctrl-d/u
-                      move over it, and V y p pick its lines too
-                      a program with the whole screen (less, vim) is
-                      paged with Ctrl-d/u, and j k past its edge turn
-                      its mouse wheel, if it listens for one
-  gt  gT              next and previous tab, to type to it; 3gt: tab 3
-  j k G gg  Ctrl-d/u  move, as in vim; a number counts: 5j, 42G
-  :42                 to line 42; in a diff, the file's line 42
-  Enter               in the side column: open a folder, file or diff
-                      a diff opens again where you left it
-  -                   the folder above
-  ]c  [c              next and previous change, on to the next file
-  /text  n  N         search the window, and on or back; capitals must match
-  V  y                pick lines, and keep them
-  p                   put them in the tab's program as path:12-14, to
-                      say what to do with them
-  Ctrl-o              back to TERMINAL mode from a file or diff
-  Ctrl-w c            in the side column: close it
-  :files  :changes    what the side column shows, opening it
-  :changes HEAD~1     compare with that commit; :changes to go back
-  :tabnew [folder]    a new tab, in that folder
-  :worktree {branch}  a new tab in a git worktree of the branch, beside
-                      the repository; the branch is made if it is new
-                      both start from the folder under the cursor in
-                      the files, if you are there
-  :q  :q!  :wq  :x    close the file or diff, else leave as Ctrl-w d does
-  :tabclose           close the tab, and stop its agent
-  Ctrl-l              draw the screen again
+```sh
+vilu2 install-hooks claude
+vilu2 install-hooks codex
 ```
 
-The socket is `/tmp/vilu2-<uid>/socket`, in a folder only you can open.
-The tabs are saved in `~/.local/state/vilu2/tabs` (or under
-`$XDG_STATE_HOME`), each in the folder its shell has got to, and a new
-server opens them again: after a reboot, `vilu2` brings back your tabs with
-a shell in each. What ran in them is yours to start again, such as
-`claude --continue`.
+<details>
+<summary>Options and uninstalling</summary>
 
-A tab shows what its agent is doing: a turning mark while it works; amber
-while it waits for you, until it goes on; amber when it is done while you
-looked elsewhere, until you look. It knows from the progress bar terminals
-read (OSC 9;4, as Windows Terminal and Ghostty do: busy, done, paused),
-with nothing to set up for an agent that prints one. A progress bar cannot
-say that the agent waits for you; its hooks can, with `vilu2 set-state`.
-Each tab has `VILU2_TAB` and `VILU2_SOCKET` set, so a hook run by an agent
-in it knows where to report; outside a vilu2 tab, `vilu2 set-state` does
-nothing, so the hooks do no harm anywhere else. A progress bar ending does
-not end waiting: only the agent says it went on.
+- `VILU2_INSTALL_DIR` installs somewhere other than `~/.local/bin`.
+- `VILU2_VERSION=v0.1.0` installs another release.
+- `VILU_ICONS=0` does without [Nerd Font](https://www.nerdfonts.com) icons.
+- The open tabs are saved in `~/.local/state/vilu2/tabs`. Delete that folder,
+  the binary, and the hooks `install-hooks` added to uninstall.
+
+</details>
+
+<details>
+<summary>On macOS</summary>
+
+- Colors need a terminal with 24-bit color: iTerm2, Ghostty, kitty, WezTerm,
+  or Terminal.app from macOS 26.
+- Turn on "Use Option as Meta key" for an agent's Option keys to arrive.
+- A release downloaded with a browser is held back by Gatekeeper; the
+  installer above is not. To let it run: `xattr -d com.apple.quarantine vilu2`.
+- A tab follows its shell to another folder only when the shell says where
+  it is, with OSC 7, which most shells can be set up to print. Linux needs
+  nothing: vilu2 asks the system.
+
+</details>
+
+## Use
+
+```sh
+vilu2          # attach, starting the server and a tab here if needed
+vilu2 ls       # what the server holds, and what each agent is doing
+vilu2 kill     # stop the server, and every agent with it
+```
+
+The mode sits at the left of the bottom row: **TERMINAL** while keys go to
+the program in the tab, **NORMAL** to read, **VISUAL LINE** to pick. Outside
+TERMINAL mode the cursor is a block, as in vim.
+
+| Key                     | Does                                              |
+| ----------------------- | ------------------------------------------------- |
+| `Ctrl-w N`              | stop typing, start reading                        |
+| `Ctrl-w h` `l`          | to the window on the left, right (or the arrows)  |
+| `Ctrl-w c`              | in the side column: close it                      |
+| `Ctrl-w d`              | leave; the agents keep running                    |
+| `Ctrl-w Ctrl-w`         | a `Ctrl-w` for the program                        |
+| `i` `a`                 | back to typing                                    |
+| `h j k l` `w b e` `0 $` | move; in a diff, `h l 0 $` slide long lines       |
+| `gg` `G` `42G` `5j`     | jump; counts work                                 |
+| `Ctrl-d` `Ctrl-u`       | half a page; a full-screen program, a page of it  |
+| `k` `j` at the edge     | a full-screen program's mouse wheel, if it has one|
+| `/` `n` `N`             | search the window; next, previous match           |
+| `]c` `[c`               | next, previous change, on to the next file        |
+| `gt` `gT` `3gt`         | next, previous, third tab                         |
+| `Enter` `-`             | open what's under the cursor; up a folder         |
+| `V` `y` `p`             | pick lines, yank them, put them in the prompt     |
+| `Ctrl-o`                | back from a file or diff to the tab's program     |
+| `:tabnew [dir]`         | new tab, here or in `dir`                         |
+| `:worktree branch`      | new tab in a git worktree on `branch`             |
+| `:files` `:changes`     | switch the side column                            |
+| `:changes HEAD~1`       | compare with that commit; `:changes` to go back   |
+| `:42`                   | go to line 42; in a diff, the file's line 42      |
+| `:q` `:wq` `:x`         | close the file or diff; with none, leave          |
+| `:tabclose`             | close the tab, and stop its program               |
+| `Ctrl-l`                | draw the screen again                             |
+
+In NORMAL mode the tab's terminal is a buffer like any other: what scrolled
+off, then its screen. `:tabnew` and `:worktree` start from the folder under
+the cursor when you are in the files. A diff opens again where you left it.
+
+`Esc` belongs to the program: it's how you stop an agent mid-task.
+
+## Agents
+
+A tab knows what its agent is doing in two ways:
+
+- **The progress bar terminals read** (OSC 9;4, as Windows Terminal and
+  Ghostty show it): busy, done, or paused, with nothing to set up. Claude
+  Code prints it only in terminals it knows to show it.
+- **The agent's hooks**, which run `vilu2 set-state working`, `waiting` or
+  `done`. Only hooks can say that an agent waits for you.
 
 `vilu2 install-hooks claude` adds these to `~/.claude/settings.json` (or
 under `$CLAUDE_CONFIG_DIR`), keeping what is there; run again, it does
 nothing:
 
-```json
-{
-  "hooks": {
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state working" }] }],
-    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state working" }] }],
-    "Notification": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state waiting" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state done" }] }]
-  }
-}
-```
+| Claude Code hook   | Says    |
+| ------------------ | ------- |
+| `UserPromptSubmit` | working |
+| `PostToolUse`      | working |
+| `Notification`     | waiting |
+| `Stop`             | done    |
 
-Waiting is a question or a permission to give; after you answer, the next
-tool's PostToolUse says it is working again. `vilu2 install-hooks codex`
-puts `notify = ["vilu2", "set-state", "done"]` at the top of
-`~/.codex/config.toml` (or under `$CODEX_HOME`), which says when each turn
-ends; a `notify` of your own there is left as it is, and said.
+`vilu2 install-hooks codex` puts `notify = ["vilu2", "set-state", "done"]`
+at the top of `~/.codex/config.toml` (or under `$CODEX_HOME`), which says
+when each turn ends. A `notify` of your own there is left as it is, and said.
 
-Keys can be changed in `~/.config/vilu2/config.toml` (or under
-`$XDG_CONFIG_HOME`). Every key vilu2 has is listed in
-[`src/keys.toml`](src/keys.toml); your file changes them one by one, in the
-same format, and is read again whenever you save it:
+Each tab has `VILU2_TAB` and `VILU2_SOCKET` set, so a hook run by an agent in
+it knows where to report. Outside a vilu2 tab, `vilu2 set-state` does nothing,
+so the hooks do no harm anywhere else. A key you type to a waiting agent is
+your answer, and ends its waiting.
+
+A program that rings the bell, or sends a notification (OSC 9, 777 or 99),
+while you look elsewhere turns its tab amber too.
+
+## Config
+
+Optional, in `~/.config/vilu2/config.toml` (or under `$XDG_CONFIG_HOME`).
+Every key vilu2 has is listed in [`src/keys.toml`](src/keys.toml); your file
+changes them one by one, in the same format, and is read again whenever you
+save it.
 
 ```toml
 # The key in Ctrl-w's place in TERMINAL mode, as vim's 'termwinkey'.
 termwinkey = "<C-a>"
 
-[normal]                      # Normal mode
+[normal]                      # NORMAL mode
 "o" = "open"                  # another key for an action
 "<Space>r" = ":review"        # keys in a row, running a command
 "<C-o>" = ""                  # take a key away
@@ -132,7 +169,7 @@ termwinkey = "<C-a>"
 [terminal]                    # TERMINAL mode; other keys are the program's
 "<C-n>" = "leave_typing"
 
-[prompts]                     # text the command types to the program, then Enter
+[prompts]                     # text a command types to the program, then Enter
 review = "Review the uncommitted changes and list anything risky."
 ```
 
@@ -141,7 +178,14 @@ Give keys under `[terminal]` a Ctrl key, as they are taken from what you
 type. A mistake in the file is shown on the bottom row, and the keys stay
 as they were.
 
-The code:
+## How it works
+
+A server holds the tabs and draws every window; `vilu2` is a thin client
+that sends it keys and prints what it draws, as tmux does. The socket is
+`/tmp/vilu2-<uid>/socket`, in a folder only you can open. The tabs are saved
+in `~/.local/state/vilu2/tabs` (or under `$XDG_STATE_HOME`), each in the
+folder its shell has got to: a new server opens them again, with a shell in
+each. What ran in them is yours to start again, such as `claude --continue`.
 
 ```
 src/
@@ -170,3 +214,19 @@ src/
     serve.rs           runs the app, draws a frame for each attached client
     client.rs          a client: keys and size in, frames out
 ```
+
+A release is a tag that matches the version in `Cargo.toml`:
+`git tag v0.1.0 && git push origin v0.1.0` builds it for Linux and macOS,
+x86-64 and ARM, and publishes it once every build is on it.
+
+## Built with
+
+[ratatui](https://ratatui.rs), [alacritty_terminal](https://crates.io/crates/alacritty_terminal),
+[syntect](https://crates.io/crates/syntect) and [notify](https://crates.io/crates/notify).
+Inspired by [herdr](https://github.com/ogulcancelik/herdr). Completely vibe
+coded, by someone who lived in vim for years and stopped opening it when the
+agents arrived.
+
+## License
+
+[MIT](LICENSE)
