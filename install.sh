@@ -1,17 +1,17 @@
 #!/bin/sh
-# Install vilu2: download the latest release for this machine and put the
+# Install vilu: download the latest release for this machine and put the
 # binary in ~/.local/bin.
 #
-#   curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu2/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh
 #
-# VILU2_VERSION picks a release other than the latest, as in v0.1.0.
-# VILU2_INSTALL_DIR picks a directory other than ~/.local/bin.
+# VILU_VERSION picks a release other than the latest, as in v0.6.0.
+# VILU_INSTALL_DIR picks a directory other than ~/.local/bin.
 
 set -eu
 
-REPO="amirbilu/vilu2"
+REPO="amirbilu/vilu"
 # The binary, and the start of each archive's name: release.yml's BINARY.
-NAME="vilu2"
+NAME="vilu"
 
 fail() {
     echo "$NAME: $1" >&2
@@ -42,12 +42,12 @@ main() {
     esac
 
     archive="$NAME-$name.tar.gz"
-    if [ -n "${VILU2_VERSION:-}" ]; then
-        url="https://github.com/$REPO/releases/download/$VILU2_VERSION"
+    if [ -n "${VILU_VERSION:-}" ]; then
+        url="https://github.com/$REPO/releases/download/$VILU_VERSION"
     else
         url="https://github.com/$REPO/releases/latest/download"
     fi
-    dir="${VILU2_INSTALL_DIR:-$HOME/.local/bin}"
+    dir="${VILU_INSTALL_DIR:-$HOME/.local/bin}"
 
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
@@ -74,7 +74,7 @@ main() {
 
     tar -xzf "$tmp/$archive" -C "$tmp"
     mkdir -p "$dir"
-    # Moved into place in one step, so a vilu2 that is running is not cut
+    # Moved into place in one step, so a vilu that is running is not cut
     # short. A server already running goes on as it was until it is stopped.
     cp "$tmp/$NAME-$name/$NAME" "$dir/.$NAME.new"
     chmod 755 "$dir/.$NAME.new"

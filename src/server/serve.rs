@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Run the app in the background until told to stop. Started by a client,
-/// as `vilu2 __serve`.
+/// as `vilu __serve`.
 pub fn run() -> Result {
     // A session of its own, so closing the terminal it was started from
     // doesn't reach it. It fails only for a process that already leads one,
@@ -40,7 +40,7 @@ pub fn run() -> Result {
     runtime.block_on(serve())
 }
 
-/// One socket: a terminal showing vilu2 once it has attached, or a one-off
+/// One socket: a terminal showing vilu once it has attached, or a one-off
 /// such as `ls`.
 struct Client {
     /// Encoded messages for its writer. A frame is queued only when this is
@@ -60,7 +60,7 @@ struct Display {
     /// with the next frame, as tmux passes it on: that terminal can say so
     /// while you are in another window.
     bell: bool,
-    /// The cursor shape last sent: a block when keys are vilu2's, as in
+    /// The cursor shape last sent: a block when keys are vilu's, as in
     /// vim; the terminal's own while typing to the program.
     block: Option<bool>,
 }

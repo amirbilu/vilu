@@ -1,4 +1,4 @@
-# Every key vilu2 has, in the format of the config file: a key, or keys in a
+# Every key vilu has, in the format of the config file: a key, or keys in a
 # row, and what it does. A config changes these one by one; "" takes a key
 # away, and ":name" runs a command as typed after `:`.
 

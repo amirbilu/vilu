@@ -20,7 +20,7 @@ env:
   GH_TOKEN: ${{ github.token }}
   TAG: ${{ inputs.tag || github.ref_name }}
   # The binary, and the start of each archive's name: install.sh's NAME.
-  BINARY: vilu2
+  BINARY: vilu
 
 defaults:
   run:

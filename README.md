@@ -10,12 +10,12 @@ server when you close the window, as tmux keeps your shells.
 **Run** agents side by side. **See** which one needs you. **Read** what it
 changed. **Point** at a line, and ask.
 
-## Why vilu2
+## Why vilu
 
 - **Any agent, in its own interface.** Each tab is a real terminal running
   your shell: start Claude Code, Codex, or anything else in it, as you would
   anywhere, or let `:tabnew Claude` type it for you. When the agent quits,
-  you're at your prompt. Nothing in vilu2 is tied to one agent.
+  you're at your prompt. Nothing in vilu is tied to one agent.
 - **No agent waits unnoticed.** A tab shows a turning mark while its agent
   works, and turns amber when it waits for you or finishes while you look
   elsewhere. The bell goes on to your own terminal too.
@@ -33,7 +33,7 @@ changed. **Point** at a line, and ask.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu2/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh
 ```
 
 Needs `git`. Builds for Linux (x86-64, ARM) and macOS (Apple silicon, Intel);
@@ -43,18 +43,29 @@ Then, to have Claude Code or Codex say what they are doing (see
 [Agents](#agents)):
 
 ```sh
-vilu2 install-hooks claude
-vilu2 install-hooks codex
+vilu install-hooks claude
+vilu install-hooks codex
 ```
 
 <details>
 <summary>Options and uninstalling</summary>
 
-- `VILU2_INSTALL_DIR` installs somewhere other than `~/.local/bin`.
-- `VILU2_VERSION=v0.1.0` installs another release.
+- `VILU_INSTALL_DIR` installs somewhere other than `~/.local/bin`.
+- `VILU_VERSION=v0.6.0` installs another release.
 - `VILU_ICONS=0` does without [Nerd Font](https://www.nerdfonts.com) icons.
-- The open tabs are saved in `~/.local/state/vilu2/tabs`. Delete that folder,
+- The open tabs are saved in `~/.local/state/vilu/tabs`. Delete that folder,
   the binary, and the hooks `install-hooks` added to uninstall.
+
+</details>
+
+<details>
+<summary>Coming from vilu 0.6</summary>
+
+0.7 is a new vilu: an agent multiplexer, with a server that keeps the tabs
+running. Tabs run your shell, so start an agent in one with `:tabnew Claude`,
+and leave with `:detach`. The config file has a new format (see
+[Config](#config)): 0.6's `[nmap]` and `[amap]` are shown as a mistake on the
+command line until they are written again as `[normal]` and `[terminal]`.
 
 </details>
 
@@ -65,19 +76,19 @@ vilu2 install-hooks codex
   or Terminal.app from macOS 26.
 - Turn on "Use Option as Meta key" for an agent's Option keys to arrive.
 - A release downloaded with a browser is held back by Gatekeeper; the
-  installer above is not. To let it run: `xattr -d com.apple.quarantine vilu2`.
+  installer above is not. To let it run: `xattr -d com.apple.quarantine vilu`.
 - A tab follows its shell to another folder only when the shell says where
   it is, with OSC 7, which most shells can be set up to print. Linux needs
-  nothing: vilu2 asks the system.
+  nothing: vilu asks the system.
 
 </details>
 
 ## Use
 
 ```sh
-vilu2          # attach, starting the server if needed
-vilu2 ls       # what the server holds, and what each agent is doing
-vilu2 kill     # stop the server, and every agent with it
+vilu          # attach, starting the server if needed
+vilu ls       # what the server holds, and what each agent is doing
+vilu kill     # stop the server, and every agent with it
 ```
 
 A new server opens on a start screen, as vim does: `:tabnew Claude` starts
@@ -140,10 +151,10 @@ A tab knows what its agent is doing in two ways:
 - **The progress bar terminals read** (OSC 9;4, as Windows Terminal and
   Ghostty show it): busy, done, or paused, with nothing to set up. Claude
   Code prints it only in terminals it knows to show it.
-- **The agent's hooks**, which run `vilu2 set-state working`, `waiting` or
+- **The agent's hooks**, which run `vilu set-state working`, `waiting` or
   `done`. Only hooks can say that an agent waits for you.
 
-`vilu2 install-hooks claude` adds these to `~/.claude/settings.json` (or
+`vilu install-hooks claude` adds these to `~/.claude/settings.json` (or
 under `$CLAUDE_CONFIG_DIR`), keeping what is there; run again, it does
 nothing:
 
@@ -154,21 +165,21 @@ nothing:
 | `Notification`     | waiting |
 | `Stop`             | done    |
 
-`vilu2 install-hooks codex` puts `notify = ["vilu2", "set-state", "done"]`
+`vilu install-hooks codex` puts `notify = ["vilu", "set-state", "done"]`
 at the top of `~/.codex/config.toml` (or under `$CODEX_HOME`), which says
 when each turn ends. A `notify` of your own there is left as it is, and said.
 
-Each tab has `VILU2_TAB` and `VILU2_SOCKET` set, so a hook run by an agent in
-it knows where to report. Outside a vilu2 tab, `vilu2 set-state` does nothing,
+Each tab has `VILU_TAB` and `VILU_SOCKET` set, so a hook run by an agent in
+it knows where to report. Outside a vilu tab, `vilu set-state` does nothing,
 so the hooks do no harm anywhere else. A key you type to a waiting agent is
 your answer, and ends its waiting.
 
 What a hook hands over is kept with the state: the `message` in the JSON
 Claude Code's hooks give on stdin, such as "Claude needs your permission to
 use Bash", or Codex's last message. Words after the state are taken too:
-`vilu2 set-state done "Tests pass"`. `:agents` lists every tab, what its
+`vilu set-state done "Tests pass"`. `:agents` lists every tab, what its
 agent is doing, for how long, and what it said; `Enter` goes to it, and `]w`
-goes to the next one that needs you, `[w` to the one before. `vilu2 ls` says the same.
+goes to the next one that needs you, `[w` to the one before. `vilu ls` says the same.
 
 Below the tabs, `:agents` lists the agents installed, found on your PATH:
 Claude Code (`Claude`), Codex, Gemini, Copilot, Cursor (`cursor-agent`) and
@@ -180,8 +191,8 @@ while you look elsewhere turns its tab amber too.
 
 ## Config
 
-Optional, in `~/.config/vilu2/config.toml` (or under `$XDG_CONFIG_HOME`).
-Every key vilu2 has is listed in [`src/keys.toml`](src/keys.toml); your file
+Optional, in `~/.config/vilu/config.toml` (or under `$XDG_CONFIG_HOME`).
+Every key vilu has is listed in [`src/keys.toml`](src/keys.toml); your file
 changes them one by one, in the same format, and is read again whenever you
 save it.
 
@@ -214,10 +225,10 @@ as they were.
 
 ## How it works
 
-A server holds the tabs and draws every window; `vilu2` is a thin client
+A server holds the tabs and draws every window; `vilu` is a thin client
 that sends it keys and prints what it draws, as tmux does. The socket is
-`/tmp/vilu2-<uid>/socket`, in a folder only you can open. The tabs are saved
-in `~/.local/state/vilu2/tabs` (or under `$XDG_STATE_HOME`), each in the
+`/tmp/vilu-<uid>/socket`, in a folder only you can open. The tabs are saved
+in `~/.local/state/vilu/tabs` (or under `$XDG_STATE_HOME`), each in the
 folder its shell has got to: a new server opens them again, with a shell in
 each. What ran in them is yours to start again, such as `claude --continue`.
 
@@ -253,7 +264,7 @@ src/
 ```
 
 A release is a tag that matches the version in `Cargo.toml`:
-`git tag v0.1.0 && git push origin v0.1.0` builds it for Linux and macOS,
+`git tag v0.7.0 && git push origin v0.7.0` builds it for Linux and macOS,
 x86-64 and ARM, and publishes it once every build is on it.
 
 ## Built with

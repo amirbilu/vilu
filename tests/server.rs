@@ -9,13 +9,13 @@ use std::{
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tokio::net::UnixStream;
-use vilu2::server::{ToClient, ToServer, receive, send};
+use vilu::server::{ToClient, ToServer, receive, send};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_vilu2");
+const BINARY: &str = env!("CARGO_BIN_EXE_vilu");
 
 /// A socket of the test's own, so a server someone is using is left alone.
 fn socket(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("vilu2-test-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vilu-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir.join("socket")
 }
@@ -24,14 +24,14 @@ fn run(socket: &Path, args: &[&str]) -> Output {
     run_in(socket, None, args)
 }
 
-/// As run from inside tab `tab`, or from outside vilu2 with `None`, even
-/// when the tests run in a vilu2 tab.
+/// As run from inside tab `tab`, or from outside vilu with `None`, even
+/// when the tests run in a vilu tab.
 fn run_in(socket: &Path, tab: Option<usize>, args: &[&str]) -> Output {
     let mut command = Command::new(BINARY);
-    command.args(args).env("VILU2_SOCKET", socket);
+    command.args(args).env("VILU_SOCKET", socket);
     match tab {
-        Some(tab) => command.env("VILU2_TAB", tab.to_string()),
-        None => command.env_remove("VILU2_TAB"),
+        Some(tab) => command.env("VILU_TAB", tab.to_string()),
+        None => command.env_remove("VILU_TAB"),
     };
     command.output().unwrap()
 }
@@ -66,7 +66,7 @@ impl Server {
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         let child = Command::new(BINARY)
             .arg("__serve")
-            .env("VILU2_SOCKET", socket)
+            .env("VILU_SOCKET", socket)
             .env("SHELL", &shell)
             // Its saved tabs are its own, not those of the person testing.
             .env("XDG_STATE_HOME", folder)
@@ -206,7 +206,7 @@ async fn a_window_attaches_and_is_told_when_the_server_stops() {
 
     // The first client finds the start screen; `:tabnew` starts an agent.
     let mut window = attach(&socket, 70, 16).await;
-    frames_until(&mut window, "VILU2").await;
+    frames_until(&mut window, "VILU").await;
     assert!(text(&run(&socket, &["ls"])).contains("1 client(s) attached, 0 tab(s)"));
     type_text(&mut window, ":tabnew").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
@@ -281,7 +281,7 @@ async fn tabnew_with_an_agent_types_its_command_to_the_new_shell() {
     let socket = socket("start");
     let mut server = Server::start(&socket, "exec sh -i");
     // The config is read again on the server's half-second tick.
-    let config = socket.parent().unwrap().join("vilu2");
+    let config = socket.parent().unwrap().join("vilu");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
@@ -359,7 +359,7 @@ async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
     let socket = socket("tabs");
     let mut server = Server::start(&socket, "echo $(pwd) is here; cat");
     let mut window = first_tab(&socket, 80, 16).await;
-    frames_until(&mut window, "1 vilu2").await;
+    frames_until(&mut window, "1 vilu").await;
 
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
     type_text(&mut window, "N:tabnew /tmp").await;
@@ -405,7 +405,7 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
     let mut server = Server::start(
         &socket,
         &format!(
-            "echo tab $VILU2_TAB; {BINARY} set-state working; read _; printf '\\033]9;4;0\\007'; cat"
+            "echo tab $VILU_TAB; {BINARY} set-state working; read _; printf '\\033]9;4;0\\007'; cat"
         ),
     );
     let mut window = first_tab(&socket, 80, 16).await;
@@ -458,8 +458,8 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
     assert!(!ls(&socket).contains("All tests pass"));
     let mut claude = Command::new(BINARY)
         .args(["set-state", "waiting"])
-        .env("VILU2_SOCKET", &socket)
-        .env("VILU2_TAB", "0")
+        .env("VILU_SOCKET", &socket)
+        .env("VILU_TAB", "0")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -484,9 +484,9 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
             .success()
     );
     assert!(!ls(&socket).contains("permission"));
-    // Nor does vilu2 attach inside one of its own tabs.
+    // Nor does vilu attach inside one of its own tabs.
     let inside = run_in(&socket, Some(0), &[]);
-    assert!(text(&inside).contains("already in a vilu2 tab"));
+    assert!(text(&inside).contains("already in a vilu tab"));
 
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());
@@ -498,7 +498,7 @@ async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
     let socket = socket("notify");
     let mut server = Server::start(&socket, "sleep 1; printf '\\033]9;done\\007'; cat");
     let mut window = first_tab(&socket, 80, 16).await;
-    frames_until(&mut window, "1 vilu2").await;
+    frames_until(&mut window, "1 vilu").await;
     // To a second tab, so the first is out of sight when it notifies.
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
     type_text(&mut window, "N:tabnew").await;
@@ -517,7 +517,7 @@ async fn the_tabs_open_last_time_reopen_and_are_saved_where_they_got_to() {
     let socket = socket("reopen");
     let folder = socket.parent().unwrap().to_path_buf();
     let here = env!("CARGO_MANIFEST_DIR");
-    let state = folder.join("vilu2/tabs");
+    let state = folder.join("vilu/tabs");
     // Private, as the server wants the socket's folder to be.
     use std::os::unix::fs::DirBuilderExt;
     let mut private = std::fs::DirBuilder::new();
@@ -528,7 +528,7 @@ async fn the_tabs_open_last_time_reopen_and_are_saved_where_they_got_to() {
     let mut server = Server::start(&socket, "exec sh");
     let mut window = attach(&socket, 80, 16).await;
     // Both, with the second shown as it was: its folder is in the sidebar.
-    frames_until_all(&mut window, &["1 tmp", "2 vilu2", "TERMINAL"]).await;
+    frames_until_all(&mut window, &["1 tmp", "2 vilu", "TERMINAL"]).await;
 
     type_text(&mut window, "cd /").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
@@ -551,7 +551,7 @@ async fn a_tab_follows_its_shell_to_another_folder() {
     let socket = socket("follow");
     let mut server = Server::start(&socket, "exec sh");
     let mut window = first_tab(&socket, 80, 16).await;
-    frames_until(&mut window, "1 vilu2").await;
+    frames_until(&mut window, "1 vilu").await;
     type_text(&mut window, "cd /tmp").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     // The current tab's label is now the new folder's name: only what

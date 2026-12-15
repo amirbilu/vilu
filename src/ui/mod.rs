@@ -140,7 +140,7 @@ fn empty(frame: &mut Frame, area: Rect) {
 
     let version = format!("version {}", env!("CARGO_PKG_VERSION"));
     let title = [
-        "VILU2 - a vim-inspired agent multiplexer",
+        "VILU - a vim-inspired agent multiplexer",
         "",
         &version,
         "agents keep running when you leave",
@@ -208,7 +208,7 @@ mod tests {
         let text: Vec<String> = (0..20).map(row).collect();
         assert!(
             text.iter()
-                .any(|row| row.contains("VILU2 - a vim-inspired agent multiplexer"))
+                .any(|row| row.contains("VILU - a vim-inspired agent multiplexer"))
         );
         assert!(
             text.iter()

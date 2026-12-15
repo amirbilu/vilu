@@ -97,11 +97,11 @@ pub fn kill() -> Result {
 }
 
 /// Say what the agent in this tab is doing: `working`, `waiting` or `done`.
-/// Run from an agent's hooks. Outside a vilu2 tab, or with the server gone,
+/// Run from an agent's hooks. Outside a vilu tab, or with the server gone,
 /// it does nothing, so the same hooks do no harm anywhere else.
 pub fn set_state(args: &[String]) -> Result {
     let state: State = args.first().map_or("", String::as_str).parse()?;
-    let Some(tab) = std::env::var("VILU2_TAB")
+    let Some(tab) = std::env::var("VILU_TAB")
         .ok()
         .and_then(|tab| tab.parse().ok())
     else {

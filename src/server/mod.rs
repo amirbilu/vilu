@@ -2,7 +2,7 @@
 //!
 //! The server owns everything: the sessions and their terminals, the tree,
 //! the changes, what the agents report. A client is a terminal showing
-//! vilu2: it sends the person's keys and its size, and prints the frames the
+//! vilu: it sends the person's keys and its size, and prints the frames the
 //! server draws for it.
 //!
 //! On the socket each message is its length, then the message itself.
@@ -29,11 +29,11 @@ pub enum ToServer {
     Attach { cols: u16, rows: u16 },
     /// A key, a click, a paste or a new size in an attached client.
     Event(Event),
-    /// `vilu2 ls`: answered with [`ToClient::Text`].
+    /// `vilu ls`: answered with [`ToClient::Text`].
     List,
-    /// `vilu2 kill`.
+    /// `vilu kill`.
     Kill,
-    /// `vilu2 set-state`, from an agent's hooks: what the agent in tab
+    /// `vilu set-state`, from an agent's hooks: what the agent in tab
     /// `tab` is doing.
     /// What it said with it, such as why it waits.
     SetState {
@@ -93,17 +93,17 @@ mod bytes {
 const LONGEST: usize = 64 << 20;
 
 /// Where the server listens: one socket per user, in a folder only they can
-/// open. `VILU2_SOCKET` names another, for tests.
+/// open. `VILU_SOCKET` names another, for tests.
 ///
 /// In the temporary folder, as tmux's is, and not under `XDG_RUNTIME_DIR`:
 /// that is removed when the user's last login ends, and with it the way
 /// back to agents still running.
 pub fn socket() -> PathBuf {
-    if let Some(path) = env::var_os("VILU2_SOCKET") {
+    if let Some(path) = env::var_os("VILU_SOCKET") {
         return path.into();
     }
     let uid = rustix::process::getuid().as_raw();
-    env::temp_dir().join(format!("vilu2-{uid}")).join("socket")
+    env::temp_dir().join(format!("vilu-{uid}")).join("socket")
 }
 
 /// Make the folder `socket` is in, readable by its owner only. One there
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn a_socket_folder_others_can_open_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = env::temp_dir().join(format!("vilu2-open-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("vilu-open-{}", std::process::id()));
         let socket = dir.join("socket");
         make_folder(&socket).unwrap();
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);

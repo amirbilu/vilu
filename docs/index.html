@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vilu2: a vim-inspired agent multiplexer</title>
+<title>vilu: a vim-inspired agent multiplexer</title>
 <meta name="description" content="Coding agents in tabs, each with its files and live diffs beside it, any line you pick ready to put in its prompt, and every tab telling you when its agent needs you. In your terminal, with vim's modes and keys.">
-<meta property="og:title" content="vilu2: a vim-inspired agent multiplexer">
+<meta property="og:title" content="vilu: a vim-inspired agent multiplexer">
 <meta property="og:description" content="Coding agents in tabs, a tab that tells you when its agent needs you, live side-by-side diffs. One Rust binary.">
-<meta property="og:image" content="https://raw.githubusercontent.com/amirbilu/vilu2/master/assets/logo.png">
+<meta property="og:image" content="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png">
 <meta name="twitter:card" content="summary">
-<link rel="icon" href="https://raw.githubusercontent.com/amirbilu/vilu2/master/assets/logo.png">
+<link rel="icon" href="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Martian+Mono:wght@400;600;800&display=swap" rel="stylesheet">
@@ -244,7 +244,7 @@ td:last-child { color: var(--muted); }
 
 <nav class="tabs" aria-label="Sections">
   <div class="wrap">
-    <a class="brand" href="#top"><img src="https://raw.githubusercontent.com/amirbilu/vilu2/master/assets/logo.png" alt="">vilu2</a>
+    <a class="brand" href="#top"><img src="https://raw.githubusercontent.com/amirbilu/vilu/master/assets/logo.png" alt="">vilu</a>
     <a href="#point">1 point</a>
     <a href="#why">2 why</a>
     <a href="#keys">3 keys</a>
@@ -259,17 +259,17 @@ td:last-child { color: var(--muted); }
 
   <header class="hero" id="top">
     <h1>Every agent, <mark>one terminal</mark>.<span class="caret" aria-hidden="true"></span></h1>
-    <p class="lede"><b>vilu2 runs your coding agents in tabs</b>, with their files and live diffs beside them, any line you pick ready to put in the prompt, and every tab telling you when its agent needs you. Kept running in a server when you close the window, as tmux keeps your shells.</p>
+    <p class="lede"><b>vilu runs your coding agents in tabs</b>, with their files and live diffs beside them, any line you pick ready to put in the prompt, and every tab telling you when its agent needs you. Kept running in a server when you close the window, as tmux keeps your shells.</p>
     <div class="get">
       <div class="cmd">
-        <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu2/master/install.sh | sh</code>
+        <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
         <button type="button" class="copy">Copy</button>
       </div>
     </div>
   </header>
 
   <section id="point">
-    <h2><span>Point, then ask</span><i>*vilu2-point*</i></h2>
+    <h2><span>Point, then ask</span><i>*vilu-point*</i></h2>
     <div class="point">
       <div>
         <p class="sub">Pick lines in a diff, a file or the terminal, and they land in the agent's prompt as a reference any agent reads: the file and its lines.</p>
@@ -291,7 +291,7 @@ td:last-child { color: var(--muted); }
   </section>
 
   <section id="why">
-    <h2><span>Why vilu2</span><i>*vilu2-why*</i></h2>
+    <h2><span>Why vilu</span><i>*vilu-why*</i></h2>
     <div class="why">
       <div>
         <span class="glyph strip" aria-hidden="true"><span>1 api ◐</span><span class="stopped">2 web</span></span>
@@ -317,8 +317,8 @@ td:last-child { color: var(--muted); }
   </section>
 
   <section id="keys">
-    <h2><span>Six keys for day one</span><i>*vilu2-keys*</i></h2>
-    <p class="sub">The rest are in the <a href="https://github.com/amirbilu/vilu2#use">README</a>, and every one can be rebound.</p>
+    <h2><span>Six keys for day one</span><i>*vilu-keys*</i></h2>
+    <p class="sub">The rest are in the <a href="https://github.com/amirbilu/vilu#use">README</a>, and every one can be rebound.</p>
     <div class="keys">
       <table>
         <tr><td><kbd>:tabnew Claude</kbd></td><td>start an agent in a new tab; <kbd>Tab</kbd> lists them</td></tr>
@@ -332,22 +332,22 @@ td:last-child { color: var(--muted); }
   </section>
 
   <section id="install" class="install">
-    <h2><span>Install</span><i>*vilu2-install*</i></h2>
+    <h2><span>Install</span><i>*vilu-install*</i></h2>
     <div class="intro">
-      <p class="big">vilu2 - a vim-inspired agent multiplexer</p>
+      <p class="big">vilu - a vim-inspired agent multiplexer</p>
       <p>for Claude Code, Codex, and any other</p>
-      <p>vilu2 is open source and freely distributable</p>
+      <p>vilu is open source and freely distributable</p>
       <div class="type">
-        <span>type  vilu2&lt;Enter&gt;</span><span>to start, in any project</span>
-        <span>type  vilu2 install-hooks claude&lt;Enter&gt;</span><span>to see when Claude Code needs you</span>
+        <span>type  vilu&lt;Enter&gt;</span><span>to start, in any project</span>
+        <span>type  vilu install-hooks claude&lt;Enter&gt;</span><span>to see when Claude Code needs you</span>
         <span>type  :detach&lt;Enter&gt;</span><span>to leave; the agents keep running</span>
       </div>
     </div>
     <div class="cmd">
-      <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu2/master/install.sh | sh</code>
+      <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
       <button type="button" class="copy">Copy</button>
     </div>
-    <p class="fine">Needs <code>git</code>, and the agents you run. Linux and macOS. MIT. <a href="https://github.com/amirbilu/vilu2">Source on GitHub</a>.</p>
+    <p class="fine">Needs <code>git</code>, and the agents you run. Linux and macOS. MIT. <a href="https://github.com/amirbilu/vilu">Source on GitHub</a>.</p>
   </section>
 
 </main>
@@ -355,9 +355,9 @@ td:last-child { color: var(--muted); }
 
 <div class="status">
   <span class="where" id="where">top</span>
-  <span class="tip">vilu2.txt [Help][RO]</span>
+  <span class="tip">vilu.txt [Help][RO]</span>
   <span class="spacer"></span>
-  <a href="https://github.com/amirbilu/vilu2">github.com/amirbilu/vilu2</a>
+  <a href="https://github.com/amirbilu/vilu">github.com/amirbilu/vilu</a>
   <span class="pos" id="pos">Top</span>
 </div>
 <div class="cmdline"><span>this page takes  j k gg G  and  gt gT</span><span id="showcmd"></span></div>

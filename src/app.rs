@@ -68,7 +68,7 @@ pub enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
-    /// Keys are vilu2's.
+    /// Keys are vilu's.
     Normal,
     /// Keys go to the program in the tab, as in vim's terminal.
     Terminal,
@@ -135,7 +135,7 @@ pub struct Tab {
     /// The commit `:changes` was told to compare with, instead of where the
     /// branch left master.
     against: Option<String>,
-    /// What its agent last said it was doing, with `vilu2 set-state`: working,
+    /// What its agent last said it was doing, with `vilu set-state`: working,
     /// or waiting for you. Done is nothing.
     pub state: Option<State>,
     /// When that last changed, and the first line of what the agent said
@@ -144,7 +144,7 @@ pub struct Tab {
     pub said: Option<String>,
 }
 
-/// What an agent says it is doing, with `vilu2 set-state` from its hooks.
+/// What an agent says it is doing, with `vilu set-state` from its hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Working,
@@ -537,11 +537,11 @@ impl App {
             size,
             self.agent.clone(),
             Some(cwd.clone()),
-            // Where `vilu2 set-state` reports to, from anything run in the tab.
+            // Where `vilu set-state` reports to, from anything run in the tab.
             vec![
-                ("VILU2_TAB".into(), id.to_string()),
+                ("VILU_TAB".into(), id.to_string()),
                 (
-                    "VILU2_SOCKET".into(),
+                    "VILU_SOCKET".into(),
                     crate::server::socket().to_string_lossy().into_owned(),
                 ),
             ],
@@ -1810,12 +1810,12 @@ impl App {
         true
     }
 
-    /// One line for `vilu2 ls`.
+    /// One line for `vilu ls`.
     pub fn summary(&self) -> String {
         let pid = std::process::id();
         let up = self.started.elapsed().as_secs();
         let mut text = format!(
-            "vilu2 server {pid}, up {up}s, {} client(s) attached, {} tab(s)",
+            "vilu server {pid}, up {up}s, {} client(s) attached, {} tab(s)",
             self.views.len(),
             self.tabs.len()
         );

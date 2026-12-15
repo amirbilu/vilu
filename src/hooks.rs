@@ -1,5 +1,5 @@
-//! `vilu2 install-hooks`: an agent's hooks, set to say what it is doing
-//! with `vilu2 set-state`. Each install adds what is missing and leaves the
+//! `vilu install-hooks`: an agent's hooks, set to say what it is doing
+//! with `vilu set-state`. Each install adds what is missing and leaves the
 //! rest of the file as it was; a second does nothing.
 
 use std::{
@@ -12,7 +12,9 @@ use serde_json::{Map, Value, json};
 use crate::Result;
 
 /// What a hook runs: found on the PATH, as the hooks run in any folder.
-const COMMAND: &str = "vilu2 set-state";
+const COMMAND: &str = "vilu set-state";
+/// What the hooks ran when vilu was called vilu2.
+const OLD: &str = "vilu2 set-state";
 
 /// Claude Code's hooks, and the state each says. Waiting is a question or a
 /// permission to give; after it, the next tool says it is working again.
@@ -25,7 +27,7 @@ const CLAUDE: [(&str, &str); 4] = [
 
 /// Codex runs its `notify` program when a turn ends, with what happened as
 /// one more argument, which `set-state` leaves alone.
-const CODEX: &str = r#"notify = ["vilu2", "set-state", "done"]"#;
+const CODEX: &str = r#"notify = ["vilu", "set-state", "done"]"#;
 
 /// Install the hooks of `agent`, saying what was done.
 pub fn install(agent: Option<&str>) -> Result {
@@ -45,12 +47,12 @@ pub fn install(agent: Option<&str>) -> Result {
     match changed {
         Some(text) => {
             write(&file, &text)?;
-            println!("vilu2: hooks installed in {}", file.display());
+            println!("vilu: hooks installed in {}", file.display());
         }
-        None => println!("vilu2: the hooks are in {} already", file.display()),
+        None => println!("vilu: the hooks are in {} already", file.display()),
     }
     if !on_path() {
-        println!("vilu2: the hooks run `vilu2`, which is not on your PATH yet");
+        println!("vilu: the hooks run `vilu`, which is not on your PATH yet");
     }
     Ok(())
 }
@@ -80,7 +82,7 @@ fn write(file: &Path, text: &str) -> Result {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
-    let new = file.with_extension("vilu2-new");
+    let new = file.with_extension("vilu-new");
     fs::write(&new, text)?;
     // A file that was there keeps its permissions.
     if let Ok(meta) = fs::metadata(file) {
@@ -92,13 +94,16 @@ fn write(file: &Path, text: &str) -> Result {
 
 fn on_path() -> bool {
     let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path).any(|dir| dir.join("vilu2").is_file())
+    env::split_paths(&path).any(|dir| dir.join("vilu").is_file())
 }
 
 /// Claude Code's settings with the hooks added, or `None` with all there.
-/// A hook of vilu2's already there for an event, by whatever path, counts.
+/// A hook of vilu's already there for an event, by whatever path, counts.
 fn claude(text: &str) -> Result<Option<String>> {
-    let mut settings: Value = match text.trim() {
+    // Hooks from before vilu2 was renamed vilu run `vilu2`: now `vilu`.
+    let renamed = text.replace(OLD, COMMAND);
+    let mut changed = renamed != text;
+    let mut settings: Value = match renamed.trim() {
         "" => json!({}),
         text => serde_json::from_str(text).map_err(|err| format!("settings.json: {err}"))?,
     };
@@ -110,7 +115,6 @@ fn claude(text: &str) -> Result<Option<String>> {
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .ok_or("settings.json: hooks is not an object")?;
-    let mut changed = false;
     for (event, state) in CLAUDE {
         let groups = hooks
             .entry(event)
@@ -136,6 +140,11 @@ fn claude(text: &str) -> Result<Option<String>> {
 /// Codex's config with `notify` added, or `None` with it there. One there
 /// already that runs something else is the user's, and stays.
 fn codex(text: &str) -> Result<Option<String>> {
+    // Set before vilu2 was renamed vilu.
+    let old = r#""vilu2", "set-state""#;
+    if text.contains(old) {
+        return Ok(Some(text.replace(old, r#""vilu", "set-state""#)));
+    }
     // Its Display says where, with the line and a caret, for a terminal.
     let config: toml::Table = toml::from_str(text)
         .map_err(|err| format!("config.toml: {}", err.to_string().trim_end()))?;
@@ -153,7 +162,7 @@ fn codex(text: &str) -> Result<Option<String>> {
         Some(notify) => {
             return Err(format!(
                 "config.toml has notify running `{notify}` already; codex runs one \
-                 program, so have it run `vilu2 set-state done` too, or put this in \
+                 program, so have it run `vilu set-state done` too, or put this in \
                  its place: {CODEX}"
             )
             .into());
@@ -169,6 +178,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hooks_set_by_vilu2_now_run_vilu() {
+        let old = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "vilu2 set-state done"}]}]}}"#;
+        let text = claude(old).unwrap().unwrap();
+        assert!(!text.contains("vilu2") && text.contains("\"vilu set-state done\""));
+        assert_eq!(text.matches("set-state done").count(), 1);
+        let old = "notify = [\"vilu2\", \"set-state\", \"done\"]\n";
+        assert_eq!(codex(old).unwrap().unwrap(), format!("{CODEX}\n"));
+        assert_eq!(codex(&format!("{CODEX}\n")).unwrap(), None);
+    }
+
+    #[test]
     fn claude_gets_the_hooks_it_lacks_and_keeps_its_own() {
         let mine = r#"{"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}"#;
         let text = claude(mine).unwrap().unwrap();
@@ -177,12 +197,12 @@ mod tests {
         let stop = settings["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2);
         assert_eq!(stop[0]["hooks"][0]["command"], "say done");
-        assert_eq!(stop[1]["hooks"][0]["command"], "vilu2 set-state done");
+        assert_eq!(stop[1]["hooks"][0]["command"], "vilu set-state done");
         let waiting = &settings["hooks"]["Notification"][0]["hooks"][0]["command"];
-        assert_eq!(waiting, "vilu2 set-state waiting");
+        assert_eq!(waiting, "vilu set-state waiting");
         // Once is enough; by another path, too.
         assert_eq!(claude(&text).unwrap(), None);
-        let elsewhere = text.replace("\"vilu2 set-state", "\"/opt/vilu2 set-state");
+        let elsewhere = text.replace("\"vilu set-state", "\"/opt/vilu set-state");
         assert_eq!(claude(&elsewhere).unwrap(), None);
         // From nothing, and not from something that is not settings.
         assert!(claude("").unwrap().is_some());

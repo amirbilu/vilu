@@ -15,13 +15,13 @@ pub struct Saved {
     pub shown: usize,
 }
 
-/// `$XDG_STATE_HOME/vilu2/tabs`, else `~/.local/state/vilu2/tabs`.
+/// `$XDG_STATE_HOME/vilu/tabs`, else `~/.local/state/vilu/tabs`.
 pub fn file() -> Option<PathBuf> {
     let base = env::var_os("XDG_STATE_HOME")
         .filter(|base| !base.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))?;
-    Some(base.join("vilu2").join("tabs"))
+    Some(base.join("vilu").join("tabs"))
 }
 
 /// What was saved, if anything was.
@@ -64,8 +64,8 @@ mod tests {
 
     #[test]
     fn what_is_saved_is_loaded() {
-        let dir = env::temp_dir().join(format!("vilu2-state-{}", std::process::id()));
-        let file = dir.join("vilu2/tabs");
+        let dir = env::temp_dir().join(format!("vilu-state-{}", std::process::id()));
+        let file = dir.join("vilu/tabs");
         assert_eq!(load(&file), None);
         let saved = Saved {
             folders: vec!["/srv/one".into(), "/srv/with space".into()],

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::agents::Start;
 
-/// vilu2's commands, by the name Tab puts in, and what each does.
+/// vilu's commands, by the name Tab puts in, and what each does.
 const COMMANDS: &[(&str, &str)] = &[
     ("agents", "every agent, and those to start"),
     ("changes", "the changes beside the tab"),

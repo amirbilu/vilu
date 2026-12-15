@@ -178,14 +178,14 @@ fn ctrl_w() -> KeyEvent {
     KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)
 }
 
-/// Where the config is: `$XDG_CONFIG_HOME/vilu2/config.toml`, or under
+/// Where the config is: `$XDG_CONFIG_HOME/vilu/config.toml`, or under
 /// `~/.config`.
 fn file() -> Option<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("vilu2").join("config.toml"))
+    Some(base.join("vilu").join("config.toml"))
 }
 
 /// When the file was last written, to tell that it has been since.

@@ -81,7 +81,7 @@ fn runs(file: &Path) -> bool {
 pub struct Agents {
     rows: Vec<Row>,
     /// The agents there are to start, listed below the tabs; `None` lists
-    /// none, as `vilu2 ls` does.
+    /// none, as `vilu ls` does.
     starts: Option<Vec<Start>>,
 }
 
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn the_agents_installed_are_those_on_the_path_as_the_config_says() {
-        let dir = env::temp_dir().join(format!("vilu2-agents-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("vilu-agents-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (program, mode) in [("codex", 0o755), ("claude", 0o755), ("gemini", 0o644)] {
             let file = dir.join(program);
