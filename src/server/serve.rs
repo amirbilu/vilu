@@ -21,6 +21,7 @@ use super::{ToClient, ToServer};
 use crate::{
     Result, agent,
     app::{Action, App},
+    config,
     session::Size,
     state, ui,
 };
@@ -79,6 +80,9 @@ async fn serve() -> Result {
     let state = state::file();
     let mut saved = state.as_deref().and_then(state::load).unwrap_or_default();
     app.reopen(&saved);
+    // The config is read now, and again whenever it is written.
+    let mut config_written = config::modified();
+    app.set_config(config::load());
     // Git and files being read are looked after this often.
     let mut slow = interval(Duration::from_millis(500));
     slow.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -153,6 +157,12 @@ async fn serve() -> Result {
                 if let Some(file) = state.as_deref().filter(|_| now != saved) {
                     state::save(file, &now);
                     saved = now;
+                }
+                let written = config::modified();
+                if written != config_written {
+                    config_written = written;
+                    app.set_config(config::load());
+                    mark_stale(&mut clients);
                 }
                 if app.tick() {
                     mark_stale(&mut clients);

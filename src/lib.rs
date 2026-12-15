@@ -3,6 +3,7 @@
 mod agent;
 mod app;
 mod changes;
+mod config;
 mod diff;
 mod file;
 mod git;

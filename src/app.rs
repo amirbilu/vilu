@@ -22,6 +22,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     changes::Changes,
+    config::{self, Act, Bind, Config},
     diff::{self, Diff},
     file::File,
     git::{self, Git},
@@ -136,7 +137,7 @@ pub struct View {
     pub command: Option<String>,
     pub message: Option<String>,
     /// The first key of two: `w` after Ctrl-w, `g`, `]`, `[`.
-    pub pending: Option<char>,
+    pub pending: Vec<KeyEvent>,
     /// A number typed before a key in Normal mode, 0 for none.
     pub count: usize,
     pub side: Side,
@@ -271,6 +272,11 @@ pub struct App {
     register: String,
     /// What was last searched for, also one for every client.
     search: String,
+    /// The keys, and text for the program by name.
+    pub config: Config,
+    /// What is wrong with the config file, said to every client until it
+    /// is mended.
+    config_error: Option<String>,
 }
 
 impl App {
@@ -288,6 +294,26 @@ impl App {
             agent,
             register: String::new(),
             search: String::new(),
+            config: Config::default(),
+            config_error: None,
+        }
+    }
+
+    /// Take the config that was read, or say what is wrong with it and keep
+    /// the one there is.
+    pub fn set_config(&mut self, config: Result<Config, String>) {
+        let mended = self.config_error.take();
+        match config {
+            Ok(config) => self.config = config,
+            Err(err) => self.config_error = Some(err),
+        }
+        for view in self.views.values_mut() {
+            if view.message.is_some() && view.message == mended {
+                view.message = None;
+            }
+            if self.config_error.is_some() {
+                view.message.clone_from(&self.config_error);
+            }
         }
     }
 
@@ -308,8 +334,8 @@ impl App {
             tab: None,
             mode: Mode::Normal,
             command: None,
-            message: None,
-            pending: None,
+            message: self.config_error.clone(),
+            pending: Vec::new(),
             count: 0,
             side: Side::Files,
             side_open: true,
@@ -355,7 +381,7 @@ impl App {
         view.tab = id;
         view.put_away();
         view.focus = MAIN;
-        view.pending = None;
+        view.pending.clear();
         view.mode = match id {
             Some(_) => Mode::Terminal,
             None => Mode::Normal,
@@ -553,200 +579,190 @@ impl App {
         Action::Nothing
     }
 
-    fn on_key(&mut self, client: usize, key: KeyEvent) -> Action {
+    /// Keys go to what is typed after `:` or `/`, then to the keys of the
+    /// mode; in TERMINAL mode, every one that is not bound goes on to the
+    /// program.
+    fn on_key(&mut self, client: usize, pressed: KeyEvent) -> Action {
         let Some(view) = self.views.get_mut(&client) else {
             return Action::Nothing;
         };
         if view.command.is_some() {
-            return self.on_command_key(client, key);
+            return self.on_command_key(client, pressed);
         }
-        let ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
-        let char = match key.code {
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(c),
-            _ => None,
-        };
         let typing = view.typing();
+        let key = config::normal(pressed);
         // A number before a key; `0` alone is a key of its own.
-        if let Some(digit @ '0'..='9') = char
+        if let KeyCode::Char(digit @ '0'..='9') = key.code
+            && key.modifiers.is_empty()
             && !typing
-            && view.pending.is_none()
+            && view.pending.is_empty()
             && (digit != '0' || view.count > 0)
         {
             let digit = digit as usize - '0' as usize;
             view.count = view.count.saturating_mul(10).saturating_add(digit);
             return Action::Redraw;
         }
-        let count = std::mem::take(&mut view.count);
-        let times = count.max(1);
-        // After Ctrl-w the arrows stand for h and l, as in vim.
-        let window_key = match key.code {
-            KeyCode::Left => Some('h'),
-            KeyCode::Right => Some('l'),
-            _ => char,
+        view.pending.push(key);
+        let map = match typing {
+            true => &self.config.terminal,
+            false => &self.config.normal,
         };
-        match view.pending.take() {
-            Some('w') => match window_key {
-                Some('d') => Action::Detach,
-                Some('N') => {
-                    view.mode = Mode::Normal;
-                    self.read_terminal(client);
-                    Action::Redraw
-                }
-                Some('h') => {
-                    // From the side, or from typing: it was live until now.
-                    let live = view.focus != MAIN || view.mode == Mode::Terminal;
-                    view.mode = Mode::Normal;
-                    view.focus = MAIN;
-                    if live {
-                        self.read_terminal(client);
-                    }
-                    Action::Redraw
-                }
-                Some('l') => {
-                    view.mode = Mode::Normal;
-                    self.open_side(client, true);
-                    Action::Redraw
-                }
-                // As vim closes the window the cursor is in.
-                Some('c') if view.focus == SIDE => {
-                    self.open_side(client, false);
-                    Action::Redraw
-                }
-                // Pressed twice, it is for the agent after all.
-                _ if ctrl('w') && typing => self.send_key(client, key),
-                _ => Action::Redraw,
-            },
-            Some('g') => match char {
-                // With a count, the tab with that number.
-                Some('t') if count > 0 => {
-                    let id = self.tabs.get(count - 1).map(|tab| tab.id);
-                    if id.is_some() {
-                        self.show_tab(client, id);
-                    }
-                    Action::Redraw
-                }
-                Some('t') => self.step(client, 1),
-                Some('T') => self.step(client, -(times as isize)),
-                Some('g') if count > 0 => self.go_to(client, count),
-                Some('g') => self.motion(client, Motion::Row(0)),
-                _ => Action::Redraw,
-            },
-            Some(c @ (']' | '[')) if char == Some('c') => self.hunk(client, c == ']'),
-            Some(_) => Action::Redraw,
-            None if ctrl('w') => {
-                view.pending = Some('w');
-                Action::Redraw
-            }
-            None if typing => self.send_key(client, key),
-            None => self.normal_key(client, key, char, count),
+        if let Some(bind) = map.get(&view.pending).cloned() {
+            view.pending.clear();
+            view.message = None;
+            let count = std::mem::take(&mut view.count);
+            return match bind {
+                Bind::Act(act) => self.act(client, act, count),
+                Bind::Command(line) => self.run(client, &line),
+            };
         }
+        if !map.keys().any(|keys| keys.starts_with(&view.pending)) {
+            // Keys that lead to nothing are dropped, but for one typed to
+            // the program, which is the program's.
+            let alone = view.pending.len() == 1;
+            view.pending.clear();
+            view.count = 0;
+            if typing && alone {
+                return self.send_key(client, pressed);
+            }
+        }
+        Action::Redraw
     }
 
-    /// A key in Normal mode, with nothing pending.
-    fn normal_key(
-        &mut self,
-        client: usize,
-        key: KeyEvent,
-        char: Option<char>,
-        count: usize,
-    ) -> Action {
+    /// Do what keys are bound to, `count` being the number typed before.
+    fn act(&mut self, client: usize, act: Act, count: usize) -> Action {
+        use Act::*;
         let times = count.max(1);
-        if let Some(action) = self.page(client, key, char, times) {
+        if let Some(action) = self.page(client, act, times) {
             return action;
         }
         let Some(view) = self.views.get_mut(&client) else {
             return Action::Nothing;
         };
-        view.message = None;
         let half = (view.windows[view.focus].area.height as isize / 2).max(1);
-        let ctrl = key.modifiers == KeyModifiers::CONTROL;
-        match (key.code, char) {
-            (KeyCode::Char('l'), _) if ctrl => return Action::Refresh,
-            (KeyCode::Char('o'), _) if ctrl => self.back(client),
-            (KeyCode::Char('d'), _) if ctrl => return self.motion(client, Motion::Scroll(half)),
-            (KeyCode::Char('u'), _) if ctrl => return self.motion(client, Motion::Scroll(-half)),
-            (KeyCode::Enter, _) => self.open_under_cursor(client),
-            (KeyCode::Down, _) | (_, Some('j')) => return self.motion(client, Motion::Down(times)),
-            (KeyCode::Up, _) | (_, Some('k')) => return self.motion(client, Motion::Up(times)),
-            (KeyCode::Left, _) | (_, Some('h')) => {
-                return self.repeat(times, |app| app.across(client, 'h'));
-            }
-            (KeyCode::Right, _) | (_, Some('l')) => {
-                return self.repeat(times, |app| app.across(client, 'l'));
-            }
-            (_, Some(c @ ('0' | '$'))) => return self.across(client, c),
-            (_, Some(c @ ('w' | 'b' | 'e'))) => {
+        match act {
+            Left => return self.repeat(times, |app| app.across(client, 'h')),
+            Right => return self.repeat(times, |app| app.across(client, 'l')),
+            LineStart => return self.across(client, '0'),
+            LineEnd => return self.across(client, '$'),
+            Down => return self.motion(client, Motion::Down(times)),
+            Up => return self.motion(client, Motion::Up(times)),
+            WordNext | WordBack | WordEnd => {
+                let c = match act {
+                    WordNext => 'w',
+                    WordBack => 'b',
+                    _ => 'e',
+                };
                 return self.repeat(times, |app| app.motion(client, Motion::Word(c)));
             }
-            (_, Some('G')) if count > 0 => return self.go_to(client, count),
-            (_, Some('G')) => return self.motion(client, Motion::Row(usize::MAX)),
-            (_, Some('i' | 'a')) => match (view.focus, &view.shown, view.tab) {
+            Top | Bottom if count > 0 => return self.go_to(client, count),
+            Top => return self.motion(client, Motion::Row(0)),
+            Bottom => return self.motion(client, Motion::Row(usize::MAX)),
+            HalfPageDown => return self.motion(client, Motion::Scroll(half)),
+            HalfPageUp => return self.motion(client, Motion::Scroll(-half)),
+            NextChange | PrevChange => return self.hunk(client, act == NextChange),
+            // With a count, the tab with that number.
+            NextTab if count > 0 => {
+                let id = self.tabs.get(count - 1).map(|tab| tab.id);
+                if id.is_some() {
+                    self.show_tab(client, id);
+                }
+            }
+            NextTab => return self.step(client, 1),
+            PrevTab => return self.step(client, -(times as isize)),
+            FocusLeft => {
+                // From the side, or from typing: it was live until now.
+                let live = view.focus != MAIN || view.mode == Mode::Terminal;
+                view.mode = Mode::Normal;
+                view.focus = MAIN;
+                if live {
+                    self.read_terminal(client);
+                }
+            }
+            FocusRight => {
+                view.mode = Mode::Normal;
+                self.open_side(client, true);
+            }
+            // As vim closes the window the cursor is in.
+            CloseSide if view.focus == SIDE => self.open_side(client, false),
+            CloseSide => {}
+            Detach => return Action::Detach,
+            LeaveTyping => {
+                view.mode = Mode::Normal;
+                self.read_terminal(client);
+            }
+            SendWindowKey => return self.send_key(client, self.config.window_key),
+            Type => match (view.focus, &view.shown, view.tab) {
                 (MAIN, None, Some(_)) => view.mode = Mode::Terminal,
                 (MAIN, Some(_), _) => view.message = Some("This is for reading".into()),
                 _ => {}
             },
-            (_, Some(c @ (':' | '/'))) => view.command = Some(c.to_string()),
-            (_, Some(c @ ('n' | 'N'))) => self.find(client, c == 'n'),
-            // The count waits with it for the key after.
-            (_, Some(c @ ('g' | ']' | '['))) => (view.pending, view.count) = (Some(c), count),
-            (_, Some('V'))
-                if view.focus == MAIN && (view.shown.is_some() || view.tab.is_some()) =>
-            {
+            Open => self.open_under_cursor(client),
+            Parent => self.tree_up(client),
+            Back => self.back(client),
+            SelectLines if view.focus == MAIN && (view.shown.is_some() || view.tab.is_some()) => {
                 let row = view.windows[MAIN].row;
                 view.visual = match view.visual {
                     Some(_) => None,
                     None => Some(row),
                 };
             }
-            (KeyCode::Esc, _) => view.visual = None,
-            (_, Some('y')) => self.yank(client),
-            (_, Some('p')) => self.put(client),
-            (_, Some('-')) => self.tree_up(client),
-            _ => {}
+            SelectLines => {}
+            Cancel => view.visual = None,
+            Yank => self.yank(client),
+            Put => self.put(client),
+            Command => view.command = Some(":".into()),
+            Search => view.command = Some("/".into()),
+            SearchNext | SearchPrev => self.find(client, act == SearchNext),
+            Redraw => return Action::Refresh,
         }
         Action::Redraw
     }
 
     /// A program that has the whole screen keeps what is off it to itself:
-    /// Ctrl-d and Ctrl-u ask it for that as Page Down and Page Up, and j or k
-    /// past its first or last row turn its mouse wheel. `None` for a key it
-    /// leaves to us.
-    fn page(
-        &self,
-        client: usize,
-        key: KeyEvent,
-        char: Option<char>,
-        times: usize,
-    ) -> Option<Action> {
+    /// half a page down or up asks it for that as Page Down and Page Up, and
+    /// down or up past its last or first row turns its mouse wheel. `None`
+    /// for what it leaves to us.
+    fn page(&self, client: usize, act: Act, times: usize) -> Option<Action> {
         let view = self.views.get(&client)?;
         let tab = view.tab.and_then(|id| self.tab(id))?;
         let terminal = &tab.terminal;
         if view.focus != MAIN || view.shown.is_some() || !terminal.full_screen() {
             return None;
         }
-        let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let row = view.windows[MAIN].row;
         let last = terminal.line_count().saturating_sub(1);
-        match (key.code, char) {
-            (KeyCode::Char(c @ ('d' | 'u')), _) if ctrl => {
-                let page = if c == 'd' {
-                    KeyCode::PageDown
-                } else {
-                    KeyCode::PageUp
+        match act {
+            Act::HalfPageDown | Act::HalfPageUp => {
+                let page = match act {
+                    Act::HalfPageDown => KeyCode::PageDown,
+                    _ => KeyCode::PageUp,
                 };
                 for _ in 0..times {
                     terminal.key(KeyEvent::from(page));
                 }
             }
-            (KeyCode::Down, _) | (_, Some('j')) if row == last => {
-                terminal.wheel(true, times).then_some(())?;
-            }
-            (KeyCode::Up, _) | (_, Some('k')) if row == 0 => {
-                terminal.wheel(false, times).then_some(())?;
-            }
+            Act::Down if row == last => terminal.wheel(true, times).then_some(())?,
+            Act::Up if row == 0 => terminal.wheel(false, times).then_some(())?,
             _ => return None,
         }
         Some(Action::Nothing)
+    }
+
+    /// Type `text` to the tab's program and press Enter, and show it doing
+    /// that, in TERMINAL mode.
+    fn prompt(&mut self, client: usize, text: &str) {
+        self.back(client);
+        let Some(view) = self.views.get_mut(&client) else {
+            return;
+        };
+        view.mode = Mode::Terminal;
+        self.fit(client);
+        let id = self.views.get(&client).and_then(|view| view.tab);
+        if let Some(tab) = id.and_then(|id| self.tab(id)) {
+            tab.terminal.paste(text);
+            tab.terminal.key(KeyEvent::from(KeyCode::Enter));
+        }
     }
 
     /// Do `act` this many times.
@@ -1270,7 +1286,14 @@ impl App {
                     self.go_to(client, line);
                     None
                 }
-                Err(_) => Some(format!("not a command: {word}")),
+                // Text for the program that the config has a name for.
+                Err(_) => match self.config.prompts.get(line).cloned() {
+                    Some(text) => {
+                        self.prompt(client, &text);
+                        None
+                    }
+                    None => Some(format!("not a command: {word}")),
+                },
             },
         };
         if let Some(view) = self.views.get_mut(&client)
@@ -1648,6 +1671,65 @@ mod tests {
         );
         keys(&mut app, 0, "^h");
         assert_eq!(view(&app, 0).focus, MAIN);
+    }
+
+    #[test]
+    fn a_config_moves_the_window_key_and_changes_keys() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        let config = "termwinkey = \"<C-a>\"\n[normal]\nj = \"up\"\nk = \"down\"\n\
+                      \"<Space>q\" = \":tabnew\"\n\"<C-o>\" = \"\"\n";
+        app.set_config(crate::config::with(config));
+        // In TERMINAL mode, Ctrl-a is the window key; Ctrl-w is the program's.
+        keys(&mut app, 0, "^");
+        assert!(view(&app, 0).pending.is_empty() && view(&app, 0).typing());
+        press(&mut app, 0, KeyCode::Char('a'), KeyModifiers::CONTROL);
+        keys(&mut app, 0, "N");
+        assert_eq!(view(&app, 0).mode, Mode::Normal);
+        // In Normal mode Ctrl-w is Ctrl-w, as in vim.
+        keys(&mut app, 0, "^l");
+        assert_eq!(view(&app, 0).focus, SIDE);
+        // j and k swap without going round, and keys in a row run a command.
+        let row = |app: &App| view(app, 0).windows[SIDE].row;
+        keys(&mut app, 0, "k");
+        assert_eq!(row(&app), 1);
+        keys(&mut app, 0, "j");
+        assert_eq!(row(&app), 0);
+        keys(&mut app, 0, " q");
+        assert_eq!(app.tabs.len(), 2);
+    }
+
+    #[test]
+    fn a_config_names_text_for_the_program_and_a_bad_one_is_said() {
+        let mut app = app();
+        app.attach(0, SIZE);
+        app.set_config(crate::config::with("[prompts]\nreview = \"Review it.\""));
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "review");
+        assert!(view(&app, 0).typing());
+        // vilu2's own commands come first.
+        app.set_config(crate::config::with("[prompts]\nq = \"no\""));
+        keys(&mut app, 0, "^N");
+        assert_eq!(
+            press(&mut app, 0, KeyCode::Char(':'), KeyModifiers::NONE),
+            Action::Redraw
+        );
+        keys(&mut app, 0, "q");
+        assert_eq!(
+            press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE),
+            Action::Detach
+        );
+        // A config that cannot be read leaves the one there is, and says so
+        // until it is mended.
+        app.set_config(Err("config.toml: <F99> is not a key".into()));
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some("config.toml: <F99> is not a key")
+        );
+        assert!(app.config.prompts.contains_key("q"));
+        app.set_config(Ok(Config::default()));
+        assert_eq!(view(&app, 0).message, None);
+        assert!(app.config.prompts.is_empty());
     }
 
     #[test]

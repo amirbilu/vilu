@@ -14,6 +14,7 @@ use ratatui::{
 
 use crate::{
     app::{App, MAIN, Shown, View},
+    config,
     theme::{ACTIVE_TAB, ADDED, BAR, CHANGES, DELETED, DIVIDER, INACTIVE_TAB, VISUAL},
     tree::icons_enabled,
 };
@@ -106,15 +107,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
 
     // The key typed so far, or the keys most likely wanted next.
     // The count and key typed so far, as vim's showcmd has them.
+    let window = config::mark(&app.config.window_key);
     let count = match view.count {
         0 => String::new(),
         n => n.to_string(),
     };
-    let next = match view.pending {
-        Some('w') => vec![Span::styled(format!("{count}^W "), on(CHANGES).bold())],
-        Some(key) => vec![Span::styled(format!("{count}{key} "), on(CHANGES).bold())],
-        None if !count.is_empty() => vec![Span::styled(format!("{count} "), on(CHANGES).bold())],
-        None => hint(view, focused.is_some()),
+    let typed: String = view.pending.iter().map(config::mark).collect();
+    let next = match format!("{count}{typed}") {
+        typed if typed.is_empty() => hint(view, focused.is_some(), &window),
+        typed => vec![Span::styled(format!("{typed} "), on(CHANGES).bold())],
     };
     let width = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
     if width(&left) + width(&next) + width(&right) + 2 <= area.width as usize {
@@ -130,12 +131,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
 
 /// The keys most likely wanted next: each key in the tabs' blue, what it
 /// does in grey.
-fn hint(view: &View, reading: bool) -> Vec<Span<'static>> {
+/// In TERMINAL mode, `^W` is the window key the config gives.
+fn hint(view: &View, reading: bool, window: &str) -> Vec<Span<'static>> {
     let pairs: &[(&str, &str)] = match (view.typing(), view.focus) {
         (true, _) => &[("^W N", "normal"), ("^W l", "files"), ("^W d", "leave")],
         (false, MAIN) if view.visual.is_some() => &[("y", "yank"), ("Esc", "stop")],
         (false, MAIN) if view.shown.is_some() => {
-            &[("V", "pick"), ("p", "put"), ("]c", "next"), ("^O", "agent")]
+            &[("V", "pick"), ("p", "put"), ("]c", "next"), ("^O", "back")]
         }
         (false, MAIN) => &[("i", "type"), ("^W l", "files"), ("gt gT", "tabs")],
         _ if reading => &[("Enter", "open"), ("^W h", "back"), ("^W c", "close")],
@@ -146,6 +148,10 @@ fn hint(view: &View, reading: bool) -> Vec<Span<'static>> {
         if at > 0 {
             spans.push(" · ".fg(DIVIDER).bg(BAR));
         }
+        let key = match view.typing() {
+            true => key.replace("^W", window),
+            false => key.to_string(),
+        };
         spans.push(key.fg(ACTIVE_TAB).bg(BAR));
         spans.push(format!(" {does}").fg(INACTIVE_TAB).bg(BAR));
     }

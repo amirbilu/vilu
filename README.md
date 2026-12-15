@@ -68,12 +68,39 @@ server opens them again: after a reboot, `vilu2` brings back your tabs with
 a shell in each. What ran in them is yours to start again, such as
 `claude --continue`.
 
+Keys can be changed in `~/.config/vilu2/config.toml` (or under
+`$XDG_CONFIG_HOME`). Every key vilu2 has is listed in
+[`src/keys.toml`](src/keys.toml); your file changes them one by one, in the
+same format, and is read again whenever you save it:
+
+```toml
+# The key in Ctrl-w's place in TERMINAL mode, as vim's 'termwinkey'.
+termwinkey = "<C-a>"
+
+[normal]                      # Normal mode
+"o" = "open"                  # another key for an action
+"<Space>r" = ":review"        # keys in a row, running a command
+"<C-o>" = ""                  # take a key away
+
+[terminal]                    # TERMINAL mode; other keys are the program's
+"<C-n>" = "leave_typing"
+
+[prompts]                     # text the command types to the program, then Enter
+review = "Review the uncommitted changes and list anything risky."
+```
+
+Keys are written as in vim: `<C-x>`, `<CR>`, `<Esc>`, `<Space>`, `<Tab>`.
+Give keys under `[terminal]` a Ctrl key, as they are taken from what you
+type. A mistake in the file is shown on the bottom row, and the keys stay
+as they were.
+
 The code:
 
 ```
 src/
   main.rs            which role this process plays: client or server
   app.rs             the tabs and what each client sees; keys in, actions out
+  config.rs          the keys, from keys.toml and your config file
   agent.rs           what a new tab runs: your shell
   state.rs           the tabs saved between runs
   git.rs             what git says about a repository
