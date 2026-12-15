@@ -87,9 +87,17 @@ pub struct Terminal {
     /// with no program behind it, in tests.
     sender: Option<EventLoopSender>,
     size: Size,
+    /// The program's process.
+    pid: Option<u32>,
 }
 
 impl Terminal {
+    /// The folder the program is in now, as a shell is after `cd`: where
+    /// the system says, on systems that say.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{}/cwd", self.pid?)).ok()
+    }
+
     /// Run `program` with `args` in a new terminal, in `cwd`. What it says
     /// arrives on `events` under `id`.
     pub fn spawn(
@@ -109,7 +117,9 @@ impl Terminal {
             ]),
             ..tty::Options::default()
         };
-        let pty = Heard::new(tty::new(&options, size.window(), 0)?, proxy.clone())?;
+        let pty = tty::new(&options, size.window(), 0)?;
+        let pid = pty.child().id();
+        let pty = Heard::new(pty, proxy.clone())?;
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
             &size,
@@ -122,6 +132,7 @@ impl Terminal {
             term,
             sender: Some(sender),
             size,
+            pid: Some(pid),
         })
     }
 
@@ -139,6 +150,7 @@ impl Terminal {
             term: Arc::new(FairMutex::new(term)),
             sender: None,
             size,
+            pid: None,
         }
     }
 

@@ -60,6 +60,8 @@ impl Server {
             .arg("__serve")
             .env("VILU2_SOCKET", socket)
             .env("SHELL", &shell)
+            // Its saved tabs are its own, not those of the person testing.
+            .env("XDG_STATE_HOME", folder)
             .spawn()
             .unwrap();
         let start = Instant::now();
@@ -222,7 +224,10 @@ async fn the_agent_keeps_running_after_its_window_detaches() {
     let socket = socket("detach");
     let mut server = Server::start(&socket, "cat");
     let mut window = attach(&socket, 70, 16).await;
+    // With Enter, `cat` says it back in one piece: the echo of each key
+    // may come in frames of its own, with other text between them.
     type_text(&mut window, "hello").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     frames_until(&mut window, "hello").await;
 
     // Ctrl-w is held for the key after it; d detaches.
@@ -317,4 +322,38 @@ async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
+async fn the_tabs_open_last_time_reopen_and_are_saved_where_they_got_to() {
+    let socket = socket("reopen");
+    let folder = socket.parent().unwrap().to_path_buf();
+    let here = env!("CARGO_MANIFEST_DIR");
+    let state = folder.join("vilu2/tabs");
+    // Private, as the server wants the socket's folder to be.
+    use std::os::unix::fs::DirBuilderExt;
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700);
+    private.create(state.parent().unwrap()).unwrap();
+    std::fs::write(&state, format!("1\n/tmp\n{here}\n")).unwrap();
+    // A shell, so `cd` moves it.
+    let mut server = Server::start(&socket, "exec sh");
+    let mut window = attach(&socket, 80, 16).await;
+    // Both, with the second shown as it was: its folder is in the sidebar.
+    frames_until_all(&mut window, &["1 tmp", "2 vilu2", "AGENT"]).await;
+
+    type_text(&mut window, "cd /").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    let start = Instant::now();
+    while std::fs::read_to_string(&state).unwrap() != "1\n/tmp\n/\n" {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "not saved where it got to"
+        );
+        sleep(Duration::from_millis(50));
+    }
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(&folder);
 }

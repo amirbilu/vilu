@@ -26,6 +26,7 @@ use crate::{
     file::File,
     git::{self, Git},
     session::{Events, Size, Terminal},
+    state::Saved,
     tree::Tree,
     vim::{Buffer, Motion, Window},
     watch::{self, Watch},
@@ -398,37 +399,76 @@ impl App {
 
     /// Start an agent in `cwd`, in a new tab the client then shows.
     fn open(&mut self, client: usize, cwd: PathBuf) {
-        let Some(view) = self.views.get_mut(&client) else {
+        let Some(view) = self.views.get(&client) else {
             return;
         };
+        match self.spawn(cwd, agent_size(view.size, view.side_open)) {
+            Ok(id) => self.show_tab(client, Some(id)),
+            Err(err) => {
+                let message = format!("could not start {}: {err}", self.agent.0);
+                if let Some(view) = self.views.get_mut(&client) {
+                    view.message = Some(message);
+                }
+            }
+        }
+    }
+
+    /// A new tab in `cwd`, at the end, running what tabs run.
+    fn spawn(&mut self, cwd: PathBuf, size: Size) -> std::io::Result<usize> {
         let id = self.next_id;
         self.next_id += 1;
-        let spawned = Terminal::spawn(
+        let terminal = Terminal::spawn(
             id,
-            agent_size(view.size, view.side_open),
+            size,
             self.agent.clone(),
             Some(cwd.clone()),
             self.events.clone(),
-        );
-        match spawned {
-            Ok(terminal) => {
-                self.tabs.push(Tab {
-                    id,
-                    name: folder_name(&cwd),
-                    cwd,
-                    terminal,
-                    changes: Changes::default(),
-                    watch: None,
-                    watched: None,
-                    asking: false,
-                    stale: true,
-                    age: 0,
-                    rang: false,
-                });
-                self.show_tab(client, Some(id));
+        )?;
+        self.tabs.push(Tab {
+            id,
+            name: folder_name(&cwd),
+            cwd,
+            terminal,
+            changes: Changes::default(),
+            watch: None,
+            watched: None,
+            asking: false,
+            stale: true,
+            age: 0,
+            rang: false,
+        });
+        Ok(id)
+    }
+
+    /// Open the tabs saved last time, in their folders, and make the one
+    /// that was shown the one the next client sees. Those whose folder is
+    /// gone are left out.
+    pub fn reopen(&mut self, saved: &Saved) {
+        // Until a client sets it, the size of a usual terminal.
+        let size = agent_size(Size { cols: 80, rows: 24 }, true);
+        for (at, folder) in saved.folders.iter().enumerate() {
+            if folder.is_dir()
+                && let Ok(id) = self.spawn(folder.clone(), size)
+                && (at == saved.shown || self.recent.is_none())
+            {
+                self.recent = Some(id);
             }
-            Err(err) => view.message = Some(format!("could not start {}: {err}", self.agent.0)),
         }
+    }
+
+    /// What to save for the next start: each tab's folder, where its
+    /// program is now if that is known, and the one looked at last.
+    pub fn saved(&self) -> Saved {
+        let folders = self
+            .tabs
+            .iter()
+            .map(|tab| tab.terminal.cwd().unwrap_or_else(|| tab.cwd.clone()))
+            .collect();
+        let shown = self
+            .recent
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
+            .unwrap_or(0);
+        Saved { folders, shown }
     }
 
     /// Close tab `id`, and its agent with it. Clients showing it move to

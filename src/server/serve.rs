@@ -22,7 +22,7 @@ use crate::{
     Result, agent,
     app::{Action, App},
     session::Size,
-    ui,
+    state, ui,
 };
 
 /// Run the app in the background until told to stop. Started by a client,
@@ -72,6 +72,10 @@ async fn serve() -> Result {
     // What is done off to the side: git asked, files changing.
     let (news, mut hearing_news) = mpsc::unbounded_channel();
     let mut app = App::new(agent::command(), said, news);
+    // The tabs open when the last server stopped, and what is saved now.
+    let state = state::file();
+    let mut saved = state.as_deref().and_then(state::load).unwrap_or_default();
+    app.reopen(&saved);
     // Git and files being read are looked after this often.
     let mut slow = interval(Duration::from_millis(500));
     slow.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -142,6 +146,11 @@ async fn serve() -> Result {
                 }
             }
             _ = slow.tick() => {
+                let now = app.saved();
+                if let Some(file) = state.as_deref().filter(|_| now != saved) {
+                    state::save(file, &now);
+                    saved = now;
+                }
                 if app.tick() {
                     mark_stale(&mut clients);
                 }

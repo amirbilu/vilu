@@ -48,6 +48,11 @@ NORMAL mode
 ```
 
 The socket is `/tmp/vilu2-<uid>/socket`, in a folder only you can open.
+The tabs are saved in `~/.local/state/vilu2/tabs` (or under
+`$XDG_STATE_HOME`), each in the folder its shell has got to, and a new
+server opens them again: after a reboot, `vilu2` brings back your tabs with
+a shell in each. What ran in them is yours to start again, such as
+`claude --continue`.
 
 This is the layout the code will grow into.
 
