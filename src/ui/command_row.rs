@@ -135,15 +135,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
 /// In TERMINAL mode, `^W` is the window key the config gives.
 fn hint(view: &View, reading: bool, window: &str) -> Vec<Span<'static>> {
     let pairs: &[(&str, &str)] = match (view.typing(), view.focus) {
-        (true, _) => &[("^W N", "normal"), ("^W l", "files"), ("^W d", "leave")],
+        (true, _) => &[("^W N", "normal"), ("^W l", "files")],
         (false, MAIN) if view.visual.is_some() => &[("y", "yank"), ("Esc", "stop")],
         (false, MAIN) if matches!(view.shown, Some(Shown::Agents(_))) => {
-            &[("Enter", "go"), ("gw", "next waiting"), ("^O", "back")]
+            &[("Enter", "go"), ("]w", "next waiting"), ("^O", "back")]
         }
         (false, MAIN) if view.shown.is_some() => {
             &[("V", "pick"), ("p", "put"), ("]c", "next"), ("^O", "back")]
         }
-        (false, MAIN) => &[("i", "type"), ("gw", "who waits"), ("gt gT", "tabs")],
+        (false, MAIN) => &[("i", "type"), ("]w", "who waits"), ("gt gT", "tabs")],
         _ if reading => &[("Enter", "open"), ("^W h", "back"), ("^W c", "close")],
         _ => &[],
     };

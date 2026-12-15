@@ -1,4 +1,4 @@
-//! vilu2: a vim-inspired multiplexer for coding agents.
+//! vilu2: a vim-inspired agent multiplexer.
 
 mod agent;
 mod agents;

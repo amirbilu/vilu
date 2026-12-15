@@ -32,6 +32,8 @@ pub enum Act {
     PrevTab,
     FocusLeft,
     FocusRight,
+    /// From the main window to the side column, or back.
+    OtherWindow,
     CloseSide,
     Detach,
     /// From TERMINAL mode to Normal mode.
@@ -53,6 +55,7 @@ pub enum Act {
     Redraw,
     /// To the next tab whose agent needs you.
     NextWaiting,
+    PrevWaiting,
 }
 
 /// What keys are bound to: an action, or a command as typed after `:`.
@@ -126,6 +129,15 @@ impl Config {
                     to => drop(map.insert(from, bind(to)?)),
                 }
             }
+        }
+        if let Some(name) = written
+            .prompts
+            .keys()
+            .find(|name| !name.starts_with(|c: char| c.is_ascii_uppercase()))
+        {
+            return Err(format!(
+                "prompt {name}: a name starts with a capital letter"
+            ));
         }
         self.prompts.extend(written.prompts);
         // The window key of TERMINAL mode moves as one, wherever it is in
@@ -287,11 +299,11 @@ mod tests {
 
     #[test]
     fn a_config_changes_the_keys_one_by_one() {
-        let text = "[normal]\no = \"open\"\n\"<Space>r\" = \":review\"\n\"<C-o>\" = \"\"\n\
-                    [terminal]\n\"<C-n>\" = \"leave_typing\"\n[prompts]\nreview = \"Review it.\"\n";
+        let text = "[normal]\no = \"open\"\n\"<Space>r\" = \":Review\"\n\"<C-o>\" = \"\"\n\
+                    [terminal]\n\"<C-n>\" = \"leave_typing\"\n[prompts]\nReview = \"Review it.\"\n";
         let config = with(text).unwrap();
         assert_eq!(config.normal[&typed("o")], Bind::Act(Act::Open));
-        assert_eq!(config.normal[&typed(" r")], Bind::Command("review".into()));
+        assert_eq!(config.normal[&typed(" r")], Bind::Command("Review".into()));
         assert!(!config.normal.contains_key(&vec![ctrl('o')]));
         assert_eq!(
             config.terminal[&vec![ctrl('n')]],
@@ -299,7 +311,7 @@ mod tests {
         );
         // What it does not mention is as it was.
         assert_eq!(config.normal[&typed("j")], Bind::Act(Act::Down));
-        assert_eq!(config.prompts["review"], "Review it.");
+        assert_eq!(config.prompts["Review"], "Review it.");
     }
 
     #[test]
@@ -317,8 +329,12 @@ mod tests {
             Bind::Act(Act::NextTab)
         );
         assert_eq!(
-            config.terminal[&vec![ctrl('a'), ctrl('a')]],
+            config.terminal[&after(ctrl('a'), ".")],
             Bind::Act(Act::SendWindowKey)
+        );
+        assert_eq!(
+            config.terminal[&vec![ctrl('a'), ctrl('a')]],
+            Bind::Act(Act::OtherWindow)
         );
         assert!(!config.terminal.contains_key(&after(ctrl('w'), "N")));
         // In Normal mode Ctrl-w is Ctrl-w, as in vim.
@@ -335,6 +351,10 @@ mod tests {
             "<F99> is not a key"
         );
         assert_eq!(wrong("termwinkey = \"gg\""), "gg is not one key");
+        assert_eq!(
+            wrong("[prompts]\nreview = \"Review it.\""),
+            "prompt review: a name starts with a capital letter"
+        );
         assert!(with("[normal").is_err());
         assert!(with("").is_ok());
     }

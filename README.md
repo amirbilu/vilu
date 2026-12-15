@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.png" alt="The vilu logo" width="160"></p>
 
-<p align="center"><b>A vim-inspired multiplexer for coding agents.</b></p>
+<p align="center"><b>A vim-inspired agent multiplexer.</b></p>
 
 Coding agents in tabs, each with its files and live diffs beside it, any line
 you pick ready to put in its prompt, and every tab telling you when its agent
@@ -18,7 +18,7 @@ changed. **Point** at a line, and ask.
 - **No agent waits unnoticed.** A tab shows a turning mark while its agent
   works, and turns amber when it waits for you or finishes while you look
   elsewhere. The bell goes on to your own terminal too.
-- **Kept running.** Close the window, or detach with `Ctrl-w d`: the agents
+- **Kept running.** Close the window, or leave with `:detach`: the agents
   go on in the server. Attach from another terminal and they are there. After
   a reboot your tabs come back, each in its folder.
 - **Live, side-by-side diffs.** Every change since your branch left `main`,
@@ -88,9 +88,9 @@ TERMINAL mode the cursor is a block, as in vim.
 | ----------------------- | ------------------------------------------------- |
 | `Ctrl-w N`              | stop typing, start reading                        |
 | `Ctrl-w h` `l`          | to the window on the left, right (or the arrows)  |
+| `Ctrl-w w` `Ctrl-w Ctrl-w` | to the other window                            |
 | `Ctrl-w c`              | in the side column: close it                      |
-| `Ctrl-w d`              | leave; the agents keep running                    |
-| `Ctrl-w Ctrl-w`         | a `Ctrl-w` for the program                        |
+| `Ctrl-w .`              | a `Ctrl-w` for the program                        |
 | `i` `a`                 | back to typing                                    |
 | `h j k l` `w b e` `0 $` | move; in a diff, `h l 0 $` slide long lines       |
 | `gg` `G` `42G` `5j`     | jump; counts work                                 |
@@ -99,7 +99,7 @@ TERMINAL mode the cursor is a block, as in vim.
 | `/` `n` `N`             | search the window; next, previous match           |
 | `]c` `[c`               | next, previous change, on to the next file        |
 | `gt` `gT` `3gt`         | next, previous, third tab                         |
-| `gw`                    | next tab whose agent needs you                    |
+| `]w` `[w`               | next, previous tab whose agent needs you          |
 | `:agents`               | every agent: doing what, since when, saying what  |
 | `Enter` `-`             | open what's under the cursor; up a folder         |
 | `V` `y` `p`             | pick lines, yank them, put them in the prompt     |
@@ -109,13 +109,18 @@ TERMINAL mode the cursor is a block, as in vim.
 | `:files` `:changes`     | switch the side column                            |
 | `:changes HEAD~1`       | compare with that commit; `:changes` to go back   |
 | `:42`                   | go to line 42; in a diff, the file's line 42      |
-| `:q` `:wq` `:x`         | close the file or diff; with none, leave          |
-| `:tabclose`             | close the tab, and stop its program               |
+| `:q` `:wq` `:x`         | close the side column, file or diff, or the tab   |
+| `:q!` `:tabclose!`      | close the tab, and stop what runs in it           |
+| `:detach`               | leave; the agents keep running                    |
 | `Ctrl-l`                | draw the screen again                             |
 
 In NORMAL mode the tab's terminal is a buffer like any other: what scrolled
 off, then its screen. `:tabnew` and `:worktree` start from the folder under
 the cursor when you are in the files. A diff opens again where you left it.
+
+`:q` closes what the cursor is in, as in vim. On a tab it closes the tab only
+when its shell is at its prompt; with an agent still running there it says
+so, and `:q!` stops it. Closing the last tab stops the server.
 
 `Esc` belongs to the program: it's how you stop an agent mid-task.
 
@@ -153,8 +158,8 @@ What a hook hands over is kept with the state: the `message` in the JSON
 Claude Code's hooks give on stdin, such as "Claude needs your permission to
 use Bash", or Codex's last message. Words after the state are taken too:
 `vilu2 set-state done "Tests pass"`. `:agents` lists every tab, what its
-agent is doing, for how long, and what it said; `Enter` goes to it, and `gw`
-goes to the next one that needs you. `vilu2 ls` says the same.
+agent is doing, for how long, and what it said; `Enter` goes to it, and `]w`
+goes to the next one that needs you, `[w` to the one before. `vilu2 ls` says the same.
 
 A program that rings the bell, or sends a notification (OSC 9, 777 or 99),
 while you look elsewhere turns its tab amber too.
@@ -172,18 +177,19 @@ termwinkey = "<C-a>"
 
 [normal]                      # NORMAL mode
 "o" = "open"                  # another key for an action
-"<Space>r" = ":review"        # keys in a row, running a command
+"<Space>r" = ":Review"        # keys in a row, running a command
 "<C-o>" = ""                  # take a key away
 
 [terminal]                    # TERMINAL mode; other keys are the program's
 "<C-n>" = "leave_typing"
 
 [prompts]                     # text a command types to the program, then Enter
-review = "Review the uncommitted changes and list anything risky."
+Review = "Review the uncommitted changes and list anything risky."
 ```
 
 Keys are written as in vim: `<C-x>`, `<CR>`, `<Esc>`, `<Space>`, `<Tab>`.
-Give keys under `[terminal]` a Ctrl key, as they are taken from what you
+A prompt's name starts with a capital letter, as a command of your own does
+in vim. Give keys under `[terminal]` a Ctrl key, as they are taken from what you
 type. A mistake in the file is shown on the bottom row, and the keys stay
 as they were.
 

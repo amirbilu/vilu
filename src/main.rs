@@ -1,4 +1,4 @@
-//! vilu2: a vim-inspired terminal multiplexer for working with coding agents.
+//! vilu2: a vim-inspired agent multiplexer.
 //!
 //! One binary, run as a window onto the server or as the server itself.
 //!
@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         // As tmux does, not inside one of its own tabs: that would show
         // the server inside itself.
         None if env::var_os("VILU2_TAB").is_some() => {
-            Err("already in a vilu2 tab; Ctrl-w d leaves it".into())
+            Err("already in a vilu2 tab; :detach leaves it".into())
         }
         None => server::client::attach(),
         Some(SERVE) => server::serve::run(),

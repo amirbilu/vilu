@@ -91,6 +91,8 @@ pub struct Terminal {
     size: Size,
     /// The program's process.
     pid: Option<u32>,
+    /// The pty, to ask who is in front in it.
+    pty: Option<File>,
     /// What its program last said in passing, out of the parser's sight.
     told: Arc<FairMutex<Told>>,
 }
@@ -111,6 +113,16 @@ impl Terminal {
     /// What the program's progress bar said since this was last asked.
     pub fn progress(&self) -> Option<State> {
         self.told.lock().progress.take()
+    }
+
+    /// Whether a program other than the shell runs in front in it, as an
+    /// agent does: the shell is in front only at its prompt.
+    pub fn busy(&self) -> bool {
+        let (Some(pid), Some(pty)) = (self.pid, &self.pty) else {
+            return false;
+        };
+        rustix::termios::tcgetpgrp(pty)
+            .is_ok_and(|front| front.as_raw_nonzero().get() as u32 != pid)
     }
 
     pub fn cwd(&self) -> Option<PathBuf> {
@@ -146,6 +158,7 @@ impl Terminal {
         };
         let pty = tty::new(&options, size.window(), 0)?;
         let pid = pty.child().id();
+        let front = pty.file().try_clone()?;
         let told = Arc::new(FairMutex::new(Told::default()));
         let pty = Heard::new(pty, proxy.clone(), told.clone())?;
         let term = Arc::new(FairMutex::new(Term::new(
@@ -161,6 +174,7 @@ impl Terminal {
             sender: Some(sender),
             size,
             pid: Some(pid),
+            pty: Some(front),
             told,
         })
     }
@@ -180,6 +194,7 @@ impl Terminal {
             sender: None,
             size,
             pid: None,
+            pty: None,
             told: Arc::new(FairMutex::new(Told::default())),
         }
     }

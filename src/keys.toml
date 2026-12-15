@@ -25,13 +25,15 @@
 "[c" = "prev_change"
 "gt" = "next_tab"
 "gT" = "prev_tab"
-"gw" = "next_waiting"
+"]w" = "next_waiting"
+"[w" = "prev_waiting"
 "<C-w>h" = "focus_left"
 "<C-w>l" = "focus_right"
 "<C-w><Left>" = "focus_left"
 "<C-w><Right>" = "focus_right"
+"<C-w>w" = "other_window"
+"<C-w><C-w>" = "other_window"
 "<C-w>c" = "close_side"
-"<C-w>d" = "detach"
 "i" = "type"
 "a" = "type"
 "<CR>" = "open"
@@ -54,9 +56,11 @@
 "<C-w>l" = "focus_right"
 "<C-w><Left>" = "focus_left"
 "<C-w><Right>" = "focus_right"
-"<C-w>d" = "detach"
-"<C-w><C-w>" = "send_window_key"
+"<C-w>w" = "other_window"
+"<C-w><C-w>" = "other_window"
+"<C-w>." = "send_window_key"
 
 # Text for the program in the tab, by the name of the command that types it
-# and presses Enter: with `review = "..."`, `:review`.
+# and presses Enter: with `Review = "..."`, `:Review`. As in vim, a name of
+# your own starts with a capital letter.
 [prompts]

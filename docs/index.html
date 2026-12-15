@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vilu2: a vim-inspired multiplexer for coding agents</title>
+<title>vilu2: a vim-inspired agent multiplexer</title>
 <meta name="description" content="Coding agents in tabs, each with its files and live diffs beside it, any line you pick ready to put in its prompt, and every tab telling you when its agent needs you. In your terminal, with vim's modes and keys.">
-<meta property="og:title" content="vilu2: a vim-inspired multiplexer for coding agents">
+<meta property="og:title" content="vilu2: a vim-inspired agent multiplexer">
 <meta property="og:description" content="Coding agents in tabs, a tab that tells you when its agent needs you, live side-by-side diffs. One Rust binary.">
 <meta property="og:image" content="https://raw.githubusercontent.com/amirbilu/vilu2/master/assets/logo.png">
 <meta name="twitter:card" content="summary">
@@ -304,7 +304,7 @@ td:last-child { color: var(--muted); }
         <p>Every change since your branch left <code>main</code>, updating while the agent is still typing.</p>
       </div>
       <div>
-        <span class="glyph" style="color:var(--violet)">Ctrl-w d</span>
+        <span class="glyph" style="color:var(--violet)">:detach</span>
         <h3>Kept running</h3>
         <p>Leave, and the agents go on in the server. Attach from another terminal and they are there; after a reboot your tabs come back. <code>:worktree fix-parser</code> gives an agent its own branch.</p>
       </div>
@@ -326,7 +326,7 @@ td:last-child { color: var(--muted); }
         <tr><td><kbd>Enter</kbd></td><td>open the file or change under the cursor</td></tr>
         <tr><td><kbd>V</kbd> <kbd>y</kbd> <kbd>p</kbd></td><td>pick lines, yank them, put them in the prompt</td></tr>
         <tr><td><kbd>gt</kbd> <kbd>gT</kbd></td><td>next, previous tab</td></tr>
-        <tr><td><kbd>Ctrl-w d</kbd></td><td>leave; the agents keep running</td></tr>
+        <tr><td><kbd>:detach</kbd></td><td>leave; the agents keep running</td></tr>
       </table>
     </div>
   </section>
@@ -334,13 +334,13 @@ td:last-child { color: var(--muted); }
   <section id="install" class="install">
     <h2><span>Install</span><i>*vilu2-install*</i></h2>
     <div class="intro">
-      <p class="big">vilu2 - a vim-inspired multiplexer</p>
-      <p>for coding agents</p>
+      <p class="big">vilu2 - a vim-inspired agent multiplexer</p>
+      <p>for Claude Code, Codex, and any other</p>
       <p>vilu2 is open source and freely distributable</p>
       <div class="type">
         <span>type  vilu2&lt;Enter&gt;</span><span>to start, in any project</span>
         <span>type  vilu2 install-hooks claude&lt;Enter&gt;</span><span>to see when Claude Code needs you</span>
-        <span>type  :q&lt;Enter&gt;</span><span>to leave; the agents keep running</span>
+        <span>type  :detach&lt;Enter&gt;</span><span>to leave; the agents keep running</span>
       </div>
     </div>
     <div class="cmd">

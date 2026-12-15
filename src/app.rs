@@ -729,6 +729,14 @@ impl App {
                 view.mode = Mode::Normal;
                 self.open_side(client, true);
             }
+            OtherWindow => {
+                let to = if view.focus == MAIN {
+                    FocusRight
+                } else {
+                    FocusLeft
+                };
+                return self.act(client, to, count);
+            }
             // As vim closes the window the cursor is in.
             CloseSide if view.focus == SIDE => self.open_side(client, false),
             CloseSide => {}
@@ -761,7 +769,7 @@ impl App {
             Search => view.command = Some("/".into()),
             SearchNext | SearchPrev => self.find(client, act == SearchNext),
             Redraw => return Action::Refresh,
-            NextWaiting => return self.next_waiting(client),
+            NextWaiting | PrevWaiting => return self.next_waiting(client, act == NextWaiting),
         }
         Action::Redraw
     }
@@ -1275,7 +1283,7 @@ impl App {
         let Some(view) = self.views.get(&client) else {
             return Action::Nothing;
         };
-        let (shown_tab, reading) = (view.tab, view.shown.is_some());
+        let (shown_tab, reading, in_side) = (view.tab, view.shown.is_some(), view.focus == SIDE);
         // The folder under the cursor in the files, or where the tab is, or
         // else where the server is.
         let tree = &view.tree;
@@ -1296,20 +1304,36 @@ impl App {
             .unwrap_or_else(|| "/".into());
         let message = match word {
             "" => None,
-            // A file or diff is closed first; then the client leaves, and
-            // the agents keep running.
-            "q" | "q!" | "quit" | "wq" | "x" if reading => {
+            "detach" => return Action::Detach,
+            // As vim closes the window the cursor is in: the side column,
+            // a file or diff, or the tab, but not an agent at work in it.
+            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" if in_side => {
+                self.open_side(client, false);
+                None
+            }
+            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" if reading => {
                 self.back(client);
                 None
             }
-            "q" | "q!" | "quit" | "wq" | "x" => return Action::Detach,
-            "tabclose" => match shown_tab {
-                Some(id) => {
-                    self.close(id);
-                    None
+            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" | "tabclose"
+            | "tabclose!" => {
+                let busy = shown_tab
+                    .and_then(|id| self.tab(id))
+                    .is_some_and(|tab| tab.terminal.busy());
+                match shown_tab {
+                    Some(_) if busy && !word.ends_with('!') => {
+                        Some("Still running; :q! stops it, :detach leaves it".to_string())
+                    }
+                    Some(id) => {
+                        self.close(id);
+                        if self.tabs.is_empty() {
+                            return Action::Stop;
+                        }
+                        None
+                    }
+                    None => return Action::Stop,
                 }
-                None => Some("no tab to close".to_string()),
-            },
+            }
             "files" => {
                 self.show_in_side(client, Side::Files);
                 None
@@ -1414,19 +1438,29 @@ impl App {
         shown
     }
 
-    /// Go to the next tab, round the end, whose agent needs you: it waits,
-    /// or finished or rang out of sight.
-    fn next_waiting(&mut self, client: usize) -> Action {
+    /// Go to the next or previous tab, round the end, whose agent needs
+    /// you: it waits, or finished or rang out of sight.
+    fn next_waiting(&mut self, client: usize, forward: bool) -> Action {
         let Some(view) = self.views.get_mut(&client) else {
             return Action::Nothing;
         };
         let at = view
             .tab
             .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
-            .unwrap_or(self.tabs.len().saturating_sub(1));
+            .unwrap_or(if forward {
+                self.tabs.len().saturating_sub(1)
+            } else {
+                0
+            });
         let count = self.tabs.len();
         let next = (1..=count)
-            .map(|step| &self.tabs[(at + step) % count])
+            .map(|step| {
+                &self.tabs[(if forward {
+                    at + step
+                } else {
+                    at + count - step
+                }) % count]
+            })
             .find(|tab| tab.rang || tab.state == Some(State::Waiting))
             .map(|tab| tab.id);
         match next {
@@ -1808,14 +1842,18 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_w_leads_to_normal_mode_the_side_column_or_detaching() {
+    fn ctrl_w_leads_to_normal_mode_or_the_other_window() {
         let mut app = app();
         app.attach(0, SIZE);
-        keys(&mut app, 0, "^");
+        // Ctrl-w Ctrl-w goes to the other window and back, as in vim.
+        keys(&mut app, 0, "^^");
         assert_eq!(
-            press(&mut app, 0, KeyCode::Char('d'), KeyModifiers::NONE),
-            Action::Detach
+            (view(&app, 0).focus, view(&app, 0).mode),
+            (SIDE, Mode::Normal)
         );
+        keys(&mut app, 0, "^w");
+        assert_eq!(view(&app, 0).focus, MAIN);
+        keys(&mut app, 0, "i");
         keys(&mut app, 0, "^N");
         assert_eq!(view(&app, 0).mode, Mode::Normal);
         keys(&mut app, 0, "i");
@@ -1859,22 +1897,10 @@ mod tests {
     fn a_config_names_text_for_the_program_and_a_bad_one_is_said() {
         let mut app = app();
         app.attach(0, SIZE);
-        app.set_config(crate::config::with("[prompts]\nreview = \"Review it.\""));
+        app.set_config(crate::config::with("[prompts]\nReview = \"Review it.\""));
         keys(&mut app, 0, "^N");
-        command(&mut app, 0, "review");
+        command(&mut app, 0, "Review");
         assert!(view(&app, 0).typing());
-        // vilu2's own commands come first.
-        app.set_config(crate::config::with("[prompts]\nq = \"no\""));
-        keys(&mut app, 0, "^N");
-        assert_eq!(
-            press(&mut app, 0, KeyCode::Char(':'), KeyModifiers::NONE),
-            Action::Redraw
-        );
-        keys(&mut app, 0, "q");
-        assert_eq!(
-            press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE),
-            Action::Detach
-        );
         // A config that cannot be read leaves the one there is, and says so
         // until it is mended.
         app.set_config(Err("config.toml: <F99> is not a key".into()));
@@ -1882,7 +1908,7 @@ mod tests {
             view(&app, 0).message.as_deref(),
             Some("config.toml: <F99> is not a key")
         );
-        assert!(app.config.prompts.contains_key("q"));
+        assert!(app.config.prompts.contains_key("Review"));
         app.set_config(Ok(Config::default()));
         assert_eq!(view(&app, 0).message, None);
         assert!(app.config.prompts.is_empty());
@@ -1910,13 +1936,28 @@ mod tests {
         assert_eq!(view(&app, 0).command.as_deref(), Some(":ta"));
         press(&mut app, 0, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(view(&app, 0).command, None);
+        // :detach leaves the agents running; :q and its kin close the tab,
+        // and closing the last stops the server.
+        keys(&mut app, 0, ":detach");
+        assert_eq!(
+            press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE),
+            Action::Detach
+        );
         for quit in ["q!", "wq", "x"] {
-            keys(&mut app, 0, &format!(":{quit}"));
+            keys(&mut app, 0, "^N:tabnew\n");
+            keys(&mut app, 0, &format!("^N:{quit}"));
             assert_eq!(
                 press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE),
-                Action::Detach
+                Action::Redraw
             );
+            assert_eq!(app.tabs.len(), 1);
         }
+        keys(&mut app, 0, "^N:x");
+        assert_eq!(
+            press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE),
+            Action::Stop
+        );
+        assert!(app.tabs.is_empty());
     }
 
     #[test]
@@ -1986,18 +2027,23 @@ mod tests {
     }
 
     #[test]
-    fn q_closes_a_file_then_leaves_and_tabclose_closes_the_tab() {
+    fn q_closes_the_side_a_file_or_the_tab_as_vim_closes_a_window() {
         let root = fixture("app-q");
         let mut app = app_in(&root);
         keys(&mut app, 0, "^lG\n");
         assert!(view(&app, 0).shown.is_some());
         command(&mut app, 0, "q");
         assert!(view(&app, 0).shown.is_none());
+        keys(&mut app, 0, "^N^l");
+        command(&mut app, 0, "q");
+        assert!(!view(&app, 0).side_open);
+        command(&mut app, 0, "tabnew");
         keys(&mut app, 0, "^N:q");
         let enter = press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!((enter, app.tabs.len()), (Action::Detach, 1));
-        command(&mut app, 0, "tabclose");
-        assert!(app.tabs.is_empty());
+        assert_eq!((enter, app.tabs.len()), (Action::Redraw, 1));
+        keys(&mut app, 0, "^N:tabclose");
+        let enter = press(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((enter, app.tabs.len()), (Action::Stop, 0));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2334,7 +2380,7 @@ mod tests {
     }
 
     #[test]
-    fn gw_goes_to_the_next_agent_that_needs_you_and_agents_lists_them() {
+    fn bracket_w_goes_to_the_agent_that_needs_you_and_agents_lists_them() {
         let mut app = app();
         app.attach(0, SIZE);
         keys(&mut app, 0, "^N");
@@ -2343,14 +2389,14 @@ mod tests {
         command(&mut app, 0, "tabnew");
         let [first, second, third] = [app.tabs[0].id, app.tabs[1].id, app.tabs[2].id];
         keys(&mut app, 0, "^N");
-        keys(&mut app, 0, "gw");
+        keys(&mut app, 0, "]w");
         assert_eq!(view(&app, 0).message.as_deref(), Some("No agent needs you"));
         // From the third, round the end to the first, then on to the second.
         app.set_state(second, State::Waiting, Some("Allow Bash?".into()));
         app.set_state(first, State::Done, None);
-        keys(&mut app, 0, "gw");
+        keys(&mut app, 0, "]w");
         assert_eq!(shown(&app, 0), Some(first));
-        keys(&mut app, 0, "^Ngw");
+        keys(&mut app, 0, "^N]w");
         assert_eq!(shown(&app, 0), Some(second));
         // The list: one row a tab, with what its agent does and said.
         app.set_state(third, State::Working, None);
@@ -2372,6 +2418,9 @@ mod tests {
         keys(&mut app, 0, "j\n");
         assert_eq!(shown(&app, 0), Some(third));
         assert!(view(&app, 0).typing());
+        // [w goes the other way.
+        keys(&mut app, 0, "^N[w");
+        assert_eq!(shown(&app, 0), Some(second));
     }
 
     #[test]

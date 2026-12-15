@@ -240,9 +240,11 @@ async fn the_agent_keeps_running_after_its_window_detaches() {
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     frames_until(&mut window, "hello").await;
 
-    // Ctrl-w is held for the key after it; d detaches.
+    // Ctrl-w N leaves typing; :detach leaves the server.
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
-    press(&mut window, KeyCode::Char('d'), KeyModifiers::NONE).await;
+    press(&mut window, KeyCode::Char('N'), KeyModifiers::SHIFT).await;
+    type_text(&mut window, ":detach").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
     assert_eq!(
         last_message(&mut window).await,
         Some(ToClient::Bye("detached".into()))
@@ -256,6 +258,35 @@ async fn the_agent_keeps_running_after_its_window_detaches() {
     frames_until(&mut window, "again").await;
 
     assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
+async fn q_closes_a_tab_only_when_its_shell_is_at_its_prompt() {
+    let socket = socket("quit");
+    let mut server = Server::start(&socket, "exec sh -i");
+    let mut window = attach(&socket, 70, 16).await;
+    // The program says it started once it is in front: the quotes keep
+    // the line typed from saying so too.
+    type_text(&mut window, "sh -c \"echo st''arted; exec sleep 30\"").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    frames_until(&mut window, "started").await;
+
+    press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
+    press(&mut window, KeyCode::Char('N'), KeyModifiers::SHIFT).await;
+    type_text(&mut window, ":q").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    frames_until(&mut window, "Still running").await;
+    assert!(text(&run(&socket, &["ls"])).contains("1 tab(s)"));
+
+    // :q! stops it, and with the last tab closed the server stops.
+    type_text(&mut window, ":q!").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    assert_eq!(
+        last_message(&mut window).await,
+        Some(ToClient::Bye("the server stopped".into()))
+    );
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
 }
