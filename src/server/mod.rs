@@ -1,0 +1,169 @@
+//! The app as a background process, and the windows that attach to it.
+//!
+//! The server owns everything: the sessions and their terminals, the tree,
+//! the changes, what the agents report. A window is a client: it sends the
+//! person's keys and its size, and prints the frames the server draws for it.
+//!
+//! On the socket each message is its length, then the message itself.
+
+pub mod client;
+pub mod serve;
+
+use std::{
+    env, fs, io,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
+
+use crossterm::event::Event;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// What a client says to the server.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum ToServer {
+    /// A window attaching, at its size.
+    Attach { cols: u16, rows: u16 },
+    /// A key, a click, a paste or a new size in an attached window.
+    Event(Event),
+    /// `vilu2 ls`: answered with [`ToClient::Text`].
+    List,
+    /// `vilu2 kill`.
+    Kill,
+    /// `vilu2 report ...`, from an agent's hook.
+    Report(Vec<String>),
+}
+
+/// What the server says to a client.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum ToClient {
+    /// Bytes for the window's terminal: what changed since the last frame.
+    Frame(Vec<u8>),
+    /// The answer to [`ToServer::List`].
+    Text(String),
+    /// Leave, and why: the window was detached, or the server stopped.
+    Bye(String),
+}
+
+/// Larger than any frame of any window, and small enough to refuse garbage.
+const LONGEST: usize = 64 << 20;
+
+/// Where the server listens: one socket per user, in a folder only they can
+/// open. `VILU2_SOCKET` names another, for tests.
+pub fn socket() -> PathBuf {
+    if let Some(path) = env::var_os("VILU2_SOCKET") {
+        return path.into();
+    }
+    let runtime = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("vilu2"));
+    let uid = rustix::process::getuid().as_raw();
+    let dir = runtime.unwrap_or_else(|| env::temp_dir().join(format!("vilu2-{uid}")));
+    dir.join("socket")
+}
+
+/// Make the folder `socket` is in, readable by its owner only.
+pub fn make_folder(socket: &Path) -> io::Result<()> {
+    match socket.parent() {
+        Some(dir) => fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir),
+        None => Ok(()),
+    }
+}
+
+/// A message as it goes on the socket. One longer than [`receive`] takes is
+/// refused here, where it is made.
+pub fn encode(message: &impl Serialize) -> io::Result<Vec<u8>> {
+    let body = postcard::to_stdvec(message).map_err(io::Error::other)?;
+    if body.len() > LONGEST {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "message too long",
+        ));
+    }
+    let length = u32::try_from(body.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut bytes = length.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    Ok(bytes)
+}
+
+pub async fn send(to: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) -> io::Result<()> {
+    to.write_all(&encode(message)?).await?;
+    to.flush().await
+}
+
+/// The next message, or `None` once the other side has closed the socket
+/// between messages. Closed partway through one is an error.
+pub async fn receive<T: DeserializeOwned>(
+    from: &mut (impl AsyncRead + Unpin),
+) -> io::Result<Option<T>> {
+    let mut length = [0; 4];
+    // The first byte alone, as only an end before it is a clean close.
+    if from.read(&mut length[..1]).await? == 0 {
+        return Ok(None);
+    }
+    from.read_exact(&mut length[1..]).await?;
+    let length = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
+    if length > LONGEST {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message too long",
+        ));
+    }
+    let mut body = vec![0; length];
+    from.read_exact(&mut body).await?;
+    postcard::from_bytes(&body)
+        .map(Some)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[tokio::test]
+    async fn messages_arrive_as_they_were_sent() {
+        let (mut a, mut b) = tokio::io::duplex(1024);
+        let key = Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        send(&mut a, &ToServer::Event(key.clone())).await.unwrap();
+        send(&mut a, &ToClient::Frame(b"\x1b[Hhello".to_vec()))
+            .await
+            .unwrap();
+        drop(a);
+        assert_eq!(receive(&mut b).await.unwrap(), Some(ToServer::Event(key)));
+        let frame = ToClient::Frame(b"\x1b[Hhello".to_vec());
+        assert_eq!(receive(&mut b).await.unwrap(), Some(frame));
+        assert_eq!(receive::<ToClient>(&mut b).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_message_cut_short_is_an_error_and_not_a_close() {
+        let (mut a, mut b) = tokio::io::duplex(64);
+        a.write_all(&[0, 0]).await.unwrap();
+        drop(a);
+        assert!(receive::<ToServer>(&mut b).await.is_err());
+    }
+
+    #[test]
+    fn a_message_too_long_to_be_received_is_not_sent() {
+        let frame = ToClient::Frame(vec![0; LONGEST + 1]);
+        assert_eq!(
+            encode(&frame).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[tokio::test]
+    async fn garbage_is_refused() {
+        let (mut a, mut b) = tokio::io::duplex(64);
+        a.write_all(&[0, 0, 0, 1, 0xff]).await.unwrap();
+        assert!(receive::<ToServer>(&mut b).await.is_err());
+        let (mut a, mut b) = tokio::io::duplex(64);
+        a.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
+        assert!(receive::<ToServer>(&mut b).await.is_err());
+    }
+}

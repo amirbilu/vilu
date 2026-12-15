@@ -1,0 +1,176 @@
+//! A window onto the server: it sets up the terminal, sends keys, mouse and
+//! size, and writes back the frames it receives.
+
+use std::{
+    env, fs,
+    io::{self, Write},
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+use crossterm::{
+    event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        EventStream,
+    },
+    execute,
+    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use futures_util::StreamExt;
+use tokio::{io::AsyncWriteExt, net::UnixStream, sync::mpsc};
+
+use super::{ToClient, ToServer};
+use crate::Result;
+
+/// Connect to the server, starting it first if nothing answers, and stay
+/// attached until the window detaches or the server stops.
+pub fn attach() -> Result {
+    runtime()?.block_on(async {
+        let stream = connect_or_start().await?;
+        let (mut reader, mut writer) = stream.into_split();
+        let (cols, rows) = terminal::size()?;
+        let screen = Screen::enter()?;
+        super::send(&mut writer, &ToServer::Attach { cols, rows }).await?;
+
+        // Reads apart from the loop below, where a read cut short by a key
+        // would lose bytes.
+        let (heard, mut hearing) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok(Some(message)) = super::receive::<ToClient>(&mut reader).await {
+                if heard.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+
+        let mut events = EventStream::new();
+        let mut stdout = tokio::io::stdout();
+        let farewell: Result<String> = loop {
+            tokio::select! {
+                event = events.next() => match event {
+                    Some(Ok(event)) => super::send(&mut writer, &ToServer::Event(event)).await?,
+                    Some(Err(err)) => break Err(err.into()),
+                    None => break Ok(String::new()),
+                },
+                message = hearing.recv() => match message {
+                    Some(ToClient::Frame(bytes)) => {
+                        stdout.write_all(&bytes).await?;
+                        stdout.flush().await?;
+                    }
+                    Some(ToClient::Bye(reason)) => break Ok(reason),
+                    Some(ToClient::Text(_)) => {}
+                    None => break Ok("the server went away".to_string()),
+                },
+            }
+        };
+        drop(screen);
+        let reason = farewell?;
+        if !reason.is_empty() {
+            println!("[{reason}]");
+        }
+        Ok(())
+    })
+}
+
+/// Say whether the server is running, and what it holds.
+pub fn list() -> Result {
+    runtime()?.block_on(async {
+        let mut stream = connect().await.map_err(|_| "no server running")?;
+        super::send(&mut stream, &ToServer::List).await?;
+        match super::receive(&mut stream).await? {
+            Some(ToClient::Text(text)) => {
+                println!("{text}");
+                Ok(())
+            }
+            _ => Err("the server did not answer".into()),
+        }
+    })
+}
+
+/// Ask the server to stop, and every agent in it with it.
+pub fn kill() -> Result {
+    runtime()?.block_on(async {
+        let mut stream = connect().await.map_err(|_| "no server running")?;
+        super::send(&mut stream, &ToServer::Kill).await?;
+        // It closes the socket once it has stopped.
+        while let Ok(Some(_)) = super::receive::<ToClient>(&mut stream).await {}
+        Ok(())
+    })
+}
+
+/// Pass on what an agent's hook says it is doing: `--state working`. With no
+/// server running there is no one to tell, which is not the hook's problem.
+pub fn report(args: &[String]) -> Result {
+    runtime()?.block_on(async {
+        if let Ok(mut stream) = connect().await {
+            super::send(&mut stream, &ToServer::Report(args.to_vec())).await?;
+        }
+        Ok(())
+    })
+}
+
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+async fn connect() -> io::Result<UnixStream> {
+    UnixStream::connect(super::socket()).await
+}
+
+/// Connect to the server, or start one and connect to it.
+async fn connect_or_start() -> Result<UnixStream> {
+    if let Ok(stream) = connect().await {
+        return Ok(stream);
+    }
+    let socket = super::socket();
+    super::make_folder(&socket)?;
+    let log = socket.with_file_name("server.log");
+    Command::new(env::current_exe()?)
+        .arg(crate::SERVE)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log)?)
+        .spawn()?;
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if let Ok(stream) = connect().await {
+            return Ok(stream);
+        }
+    }
+    Err(format!("the server did not start; see {}", log.display()).into())
+}
+
+/// The terminal set up for a window, and put back as it was when dropped,
+/// however the window ends.
+struct Screen;
+
+impl Screen {
+    fn enter() -> io::Result<Screen> {
+        terminal::enable_raw_mode()?;
+        let screen = Screen;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
+        Ok(screen)
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        let _ = execute!(
+            stdout,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = stdout.flush();
+        let _ = terminal::disable_raw_mode();
+    }
+}
