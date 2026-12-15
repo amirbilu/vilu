@@ -2,20 +2,25 @@
 
 <p align="center"><b>A vim-inspired agent multiplexer.</b></p>
 
-Coding agents in tabs, with their files and live diffs beside them. vim keys,
-and a server that keeps them running when you close the window.
+Run your coding agents side by side, see what each one changed, and point at
+the lines you want to talk about. One terminal, and the keys your hands
+already know.
 
 ![Two Claude Code sessions in vilu: starting them from the agents list, seeing both finish, reading one's diff, picking lines in it and sending them back to the agent](assets/demo.gif)
 
-- **Claude Code, Codex, OpenCode.** Each tab is your shell: `:tabnew Claude`,
-  or run any agent in it yourself.
-- **Know who needs you.** A tab turns amber when its agent waits or finishes.
-  `]w` jumps there.
-- **Detach.** `:detach`, and the agents keep working. After a reboot, each
-  tab comes back with its agent's conversation.
-- **Live diffs**, side by side, highlighted, updating as the agent types.
-- **Point, then ask.** `V` `y` `p` puts `src/app.rs:3-5` in the prompt.
-- **One binary.** No plugins, no config needed.
+- **Every agent in its own tab.** Claude Code, Codex and OpenCode, each in its
+  own interface. `:tabnew Claude` starts one.
+- **Know who needs you.** A tab turns amber the moment its agent finishes or
+  asks for permission. `]w` takes you there.
+- **See what they're doing.** `:agents` shows them all at a glance: running
+  `cargo test`, editing `src/app.rs`, waiting on you.
+- **Read the change as it's made.** Live side-by-side diffs, highlighted,
+  next to the agent writing them.
+- **Point, then ask.** Pick lines with `V`; `y` `p` drops `src/app.rs:3-5`
+  into the prompt.
+- **Walk away.** `:detach`, and the agents keep working. Reboot, and every
+  tab comes back with its conversation.
+- **One binary.** No plugins, nothing to configure.
 
 ## Install
 
