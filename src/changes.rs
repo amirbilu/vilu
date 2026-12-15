@@ -1,6 +1,6 @@
 //! The files that differ from the main branch: one of the side column's two views.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ratatui::{
     buffer::Buffer,
@@ -19,6 +19,8 @@ use crate::{
 pub struct Changes {
     /// The current session's repository, if it is in one.
     pub git: Option<Git>,
+    /// The file the tab's agent is editing, marked in the list.
+    pub editing: Option<PathBuf>,
 }
 
 impl Changes {
@@ -82,10 +84,17 @@ impl Changes {
                     };
                     let [status, icon, name, folder] = self.pieces(file);
                     let icon_color = file_icon(Path::new(&file.path)).1;
+                    // Where the agent is at work: bold, with the tab's mark.
+                    let editing = self.git.as_ref().map(|git| git.root.join(&file.path));
+                    let (name, mark) = match editing == self.editing && editing.is_some() {
+                        true => (Span::styled(name, bold), " ◐"),
+                        false => (Span::raw(name), ""),
+                    };
                     Line::from(vec![
                         Span::styled(status, bold.fg(color)),
                         Span::styled(icon, Style::new().fg(icon_color)),
-                        Span::raw(name),
+                        name,
+                        Span::styled(mark, Style::new().fg(CHANGES)),
                         Span::styled(folder, Style::new().fg(DIVIDER)),
                     ])
                 }

@@ -19,11 +19,13 @@ const OLD: [&str; 2] = ["vilu2 set-state ", "vilu set-state "];
 
 /// Claude Code's hooks, and the state each says. Waiting is a question or a
 /// permission to give; after it, the next tool says it is working again.
+/// Each tool says what it does, before and after.
 /// A session that starts says its id, to resume after a restart. A turn
 /// stopped with Esc, or by an error, ends without Stop.
-const CLAUDE: [(&str, &str); 7] = [
+const CLAUDE: [(&str, &str); 8] = [
     ("SessionStart", "start"),
     ("UserPromptSubmit", "working"),
+    ("PreToolUse", "working"),
     ("PostToolUse", "working"),
     ("Notification", "waiting"),
     ("Stop", "done"),
@@ -32,9 +34,10 @@ const CLAUDE: [(&str, &str); 7] = [
 ];
 
 /// Codex's hooks, as Claude Code's.
-const CODEX: [(&str, &str); 6] = [
+const CODEX: [(&str, &str); 7] = [
     ("SessionStart", "start"),
     ("UserPromptSubmit", "working"),
+    ("PreToolUse", "working"),
     ("PostToolUse", "working"),
     ("PermissionRequest", "waiting"),
     ("Stop", "done"),

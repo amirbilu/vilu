@@ -150,6 +150,9 @@ pub struct Tab {
     pub session: Option<Session>,
     /// Its session was typed to resume, and its agent is yet to start.
     resuming: bool,
+    /// The folder its agent says it works in, which the tab follows while
+    /// the agent runs: a worktree, say, where the shell is not.
+    agent_cwd: Option<PathBuf>,
 }
 
 /// What an agent says it is doing, with `vilu set-state` from its hooks.
@@ -578,6 +581,7 @@ impl App {
             said: None,
             session: None,
             resuming: false,
+            agent_cwd: None,
         });
         Ok(id)
     }
@@ -620,7 +624,11 @@ impl App {
         for tab in &mut self.tabs {
             match tab.terminal.busy() {
                 true => tab.resuming = false,
-                false if !tab.resuming => tab.session = None,
+                false if !tab.resuming => {
+                    tab.session = None;
+                    tab.agent_cwd = None;
+                    tab.changes.editing = None;
+                }
                 false => {}
             }
         }
@@ -1557,6 +1565,9 @@ impl App {
             tab.since = Some(Instant::now());
         }
         tab.state = now;
+        if state == State::Done {
+            tab.changes.editing = None;
+        }
         match said {
             Some(said) => tab.said = Some(said),
             None if state == State::Working => tab.said = None,
@@ -1572,6 +1583,29 @@ impl App {
             tab.session = Some(session);
         }
         Action::Nothing
+    }
+
+    /// Where tab `id`'s agent works, and the file it edits, from its hooks.
+    /// The tab follows it to another folder.
+    pub fn set_doing(
+        &mut self,
+        id: usize,
+        cwd: Option<PathBuf>,
+        editing: Option<PathBuf>,
+    ) -> Action {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return Action::Nothing;
+        };
+        if editing.is_some() {
+            tab.changes.editing = editing;
+            tab.stale = true;
+        }
+        if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
+            tab.agent_cwd = Some(cwd.clone());
+            self.moved(id, cwd);
+            self.sync_all();
+        }
+        Action::Redraw
     }
 
     /// What Tab can complete at the end of `line`.
@@ -1735,7 +1769,9 @@ impl App {
             .iter_mut()
             .filter_map(|tab| {
                 std::mem::take(&mut tab.printed).then_some(())?;
-                Some((tab.id, tab.terminal.cwd()?))
+                // Where its agent works while it runs; else its shell.
+                let agent = tab.agent_cwd.clone().filter(|_| tab.terminal.busy());
+                Some((tab.id, agent.or_else(|| tab.terminal.cwd())?))
             })
             .filter(|(_, now)| now.is_dir())
             .collect();
@@ -2707,6 +2743,27 @@ mod tests {
         let second = app.tabs[1].id;
         app.set_session(second, claude);
         assert_eq!(app.saved().tabs[1].1, None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_tab_follows_its_agent_and_marks_what_it_edits() {
+        let root = fixture("app-doing");
+        let mut app = app_in(&root);
+        let id = app.tabs[0].id;
+        let edited = root.join("b/c.txt");
+        app.set_doing(id, Some(root.join("b")), Some(edited.clone()));
+        assert_eq!(app.tabs[0].cwd, root.join("b"));
+        assert_eq!(app.tabs[0].changes.editing, Some(edited));
+        // Done, nothing is being edited; ended, the agent's folder is not
+        // the tab's: its shell, running nothing, is where it is.
+        app.set_state(id, State::Done, None);
+        assert_eq!(app.tabs[0].changes.editing, None);
+        app.saved();
+        assert_eq!(app.tabs[0].agent_cwd, None);
+        // A folder that is not there is not followed.
+        app.set_doing(id, Some(root.join("gone")), None);
+        assert_eq!(app.tabs[0].cwd, root.join("b"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

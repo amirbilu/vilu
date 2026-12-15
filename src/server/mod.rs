@@ -44,6 +44,13 @@ pub enum ToServer {
     /// `vilu hook`: the session of the agent in tab `tab`, to resume after
     /// a restart. Last, so the messages before keep their numbers.
     Session { tab: usize, session: Session },
+    /// `vilu hook`: the folder the agent in tab `tab` works in, and the
+    /// file it is editing, as absolute paths.
+    Doing {
+        tab: usize,
+        cwd: Option<PathBuf>,
+        editing: Option<PathBuf>,
+    },
 }
 
 /// What the server says to a client.

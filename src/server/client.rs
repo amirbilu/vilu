@@ -4,6 +4,7 @@
 use std::{
     env, fs,
     io::{self, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -142,17 +143,74 @@ pub fn hook(args: &[String]) -> Result {
     // Only a question or a permission is waiting: Claude Code also notifies
     // that it sits idle, a minute after it is done, and of other things.
     let state = state.filter(|_| asks(&json));
-    let said = state.and_then(|_| said_in(&json));
+    // At work, a tool says what it does; waiting, what it asks.
+    let doing = doing(&json);
+    let said = match (state, &doing) {
+        (Some(State::Working), Some((text, _))) => Some(text.clone()),
+        (Some(_), _) => said_in(&json),
+        (None, _) => None,
+    };
+    let cwd = json["cwd"].as_str().map(PathBuf::from);
+    let editing = doing.and_then(|(_, file)| file);
     runtime()?.block_on(async {
         if let Ok(mut stream) = connect().await {
             if let Some(session) = session {
                 super::send(&mut stream, &ToServer::Session { tab, session }).await?;
+            }
+            if cwd.is_some() || editing.is_some() {
+                let doing = ToServer::Doing { tab, cwd, editing };
+                super::send(&mut stream, &doing).await?;
             }
             if let Some(state) = state {
                 super::send(&mut stream, &ToServer::SetState { tab, state, said }).await?;
             }
         }
         Ok(())
+    })
+}
+
+/// What a tool the JSON is about does, in a few words, and the file it
+/// edits, if it does: Claude Code's tools say a path; Codex's patch says
+/// the files it changes in it.
+fn doing(json: &serde_json::Value) -> Option<(String, Option<PathBuf>)> {
+    let tool = json["tool_name"].as_str()?;
+    let input = &json["tool_input"];
+    let text = |key: &str| input[key].as_str().filter(|text| !text.is_empty());
+    let cwd = Path::new(json["cwd"].as_str().unwrap_or("/"));
+    // Shown from the folder the agent is in.
+    let shown = |path: &Path| path.strip_prefix(cwd).unwrap_or(path).display().to_string();
+    let command = match &input["command"] {
+        serde_json::Value::Array(words) => {
+            let words: Vec<&str> = words.iter().filter_map(|word| word.as_str()).collect();
+            Some(words.join(" "))
+        }
+        command => command.as_str().map(str::to_string),
+    };
+    let patched = command.as_deref().and_then(|patch| {
+        patch.lines().find_map(|line| {
+            ["*** Update File: ", "*** Add File: "]
+                .iter()
+                .find_map(|head| line.strip_prefix(head))
+                .map(str::to_string)
+        })
+    });
+    let edits = tool.contains("Edit") || tool.contains("Write") || patched.is_some();
+    let path = (text("file_path")
+        .or(text("notebook_path"))
+        .map(str::to_string))
+    .or(patched);
+    let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
+    Some(match (path, command, text("pattern")) {
+        (Some(path), ..) => {
+            let path = cwd.join(path);
+            match edits {
+                true => (format!("editing {}", shown(&path)), Some(path)),
+                false => (format!("reading {}", shown(&path)), None),
+            }
+        }
+        (None, Some(command), _) => (format!("running {}", first(&command)), None),
+        (None, None, Some(pattern)) => (format!("searching {}", first(pattern)), None),
+        (None, None, None) => (tool.to_string(), None),
     })
 }
 
@@ -304,5 +362,36 @@ mod tests {
         assert_eq!(said_in(&claude).unwrap(), "Claude needs your permission");
         let failed = json(r#"{"error": "rate_limit"}"#);
         assert_eq!(said_in(&failed).unwrap(), "rate_limit");
+    }
+
+    #[test]
+    fn a_tool_says_what_it_does_and_which_file_it_edits() {
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let doing = |text: &str| doing(&json(text)).unwrap();
+        let edit = doing(
+            r#"{"cwd": "/p", "tool_name": "Edit", "tool_input": {"file_path": "/p/src/a.rs"}}"#,
+        );
+        assert_eq!(
+            edit,
+            ("editing src/a.rs".into(), Some("/p/src/a.rs".into()))
+        );
+        let read =
+            doing(r#"{"cwd": "/p", "tool_name": "Read", "tool_input": {"file_path": "b.rs"}}"#);
+        assert_eq!(read, ("reading b.rs".into(), None));
+        let bash = doing(r#"{"tool_name": "Bash", "tool_input": {"command": "cargo test\nls"}}"#);
+        assert_eq!(bash.0, "running cargo test");
+        let words = doing(r#"{"tool_name": "shell", "tool_input": {"command": ["ls", "-l"]}}"#);
+        assert_eq!(words.0, "running ls -l");
+        let grep = doing(r#"{"tool_name": "Grep", "tool_input": {"pattern": "fn main"}}"#);
+        assert_eq!(grep.0, "searching fn main");
+        // Codex's patch says the files it changes.
+        let patch = doing(
+            r#"{"cwd": "/p", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Update File: src/c.rs\n@@"}}"#,
+        );
+        assert_eq!(
+            patch,
+            ("editing src/c.rs".into(), Some("/p/src/c.rs".into()))
+        );
+        assert!(super::doing(&json(r#"{"cwd": "/p"}"#)).is_none());
     }
 }
