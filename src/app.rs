@@ -260,29 +260,29 @@ pub struct Areas {
     pub list: Rect,
     /// The statusline, under the main window.
     pub bottom: Rect,
-    /// The command line, the whole width of the last row, as in vim.
+    /// The command line, under the statusline and as wide.
     pub command: Rect,
 }
 
-/// The last row, across, is the command line, for commands and messages.
-/// Above it the side column is on the right, one blank column away. Left of
-/// it the tabs get the top row, the statusline the bottom one, and the main
-/// window the rest but a blank row above the statusline.
+/// The side column is on the right, one blank column away and the full
+/// height. Left of it the tabs get the top row, the command line the bottom
+/// one with the statusline above it, and the main window the rest but a
+/// blank row above the statusline.
 pub fn areas(size: Size, side_open: bool) -> Areas {
     let (cols, rows) = (size.cols, size.rows);
-    let command = Rect::new(0, rows.saturating_sub(1), cols, rows.min(1));
-    // Above the command line the side column runs the whole height; the
-    // main window has the tab row above it and the statusline below, both
-    // as wide as it is.
+    // The side column runs the whole height; the main window has the tab
+    // row above it, and the statusline and command line below, all as wide
+    // as it is.
     let above = rows.saturating_sub(1);
     let upper = above.saturating_sub(1);
     let (left, side) = match side_open && cols >= MIN_WIDTH_FOR_SIDE {
         true => (
             cols - SIDE_WIDTH - 1,
-            Rect::new(cols - SIDE_WIDTH, 0, SIDE_WIDTH, above),
+            Rect::new(cols - SIDE_WIDTH, 0, SIDE_WIDTH, rows),
         ),
         false => (cols, Rect::default()),
     };
+    let command = Rect::new(0, above, left, rows.min(1));
     let tabs = Rect::new(0, 0, left, upper.min(1));
     // A blank row keeps the main window off the statusline, when there is
     // room for one.
@@ -291,7 +291,7 @@ pub fn areas(size: Size, side_open: bool) -> Areas {
     let bottom = Rect::new(0, upper, left, above.min(1));
     let list = match side.is_empty() {
         true => Rect::default(),
-        false => Rect::new(side.x + 1, 0, side.width - 2, above.saturating_sub(1)),
+        false => Rect::new(side.x + 1, 0, side.width - 2, rows.saturating_sub(1)),
     };
     Areas {
         tabs,
@@ -1931,10 +1931,10 @@ mod tests {
         let split = areas(SIZE, true);
         assert_eq!(split.tabs, Rect::new(0, 0, 68, 1));
         assert_eq!(split.main, Rect::new(0, 1, 68, 20));
-        assert_eq!(split.side, Rect::new(69, 0, 31, 23));
-        assert_eq!(split.list, Rect::new(70, 0, 29, 22));
+        assert_eq!(split.side, Rect::new(69, 0, 31, 24));
+        assert_eq!(split.list, Rect::new(70, 0, 29, 23));
         assert_eq!(split.bottom, Rect::new(0, 22, 68, 1));
-        assert_eq!(split.command, Rect::new(0, 23, 100, 1));
+        assert_eq!(split.command, Rect::new(0, 23, 68, 1));
         assert_eq!(agent_size(SIZE, true), Size { cols: 68, rows: 20 });
         // Closed, the main window has the whole width.
         assert_eq!(
