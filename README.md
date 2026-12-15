@@ -42,7 +42,9 @@ NORMAL mode
   Ctrl-o              back to the agent from a file or diff
   Ctrl-w c            in the side column: close it
   :files  :changes    what the side column shows, opening it
-  :tabnew [folder]    a new agent, in that folder
+  :tabnew [folder]    a new tab, in that folder
+  :worktree {branch}  a new tab in a git worktree of the branch, beside
+                      the repository; the branch is made if it is new
   :q                  close the file or diff, else leave as Ctrl-w d does
   :tabclose           close the tab, and stop its agent
   Ctrl-l              draw the screen again

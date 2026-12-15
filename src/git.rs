@@ -42,6 +42,47 @@ pub fn is_commit(root: &Path, name: &str) -> bool {
     !name.starts_with('-') && command.output().is_ok_and(|output| output.status.success())
 }
 
+/// A worktree on `branch` of the repository holding `dir`: a folder beside
+/// the repository, named after both. It is made, and the branch with it if
+/// that is new, unless the folder is already there.
+pub fn worktree(dir: &Path, branch: &str) -> Result<PathBuf, String> {
+    let git = |dir: &Path, args: &[&str]| {
+        let run = Command::new("git").arg("-C").arg(dir).args(args).output();
+        let output = run.map_err(|err| err.to_string())?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        match output.status.success() {
+            true => Ok(text(&output.stdout)),
+            // The last line git says is the one that names what went wrong.
+            false => Err(text(&output.stderr)
+                .lines()
+                .last()
+                .unwrap_or("")
+                .to_string()),
+        }
+    };
+    // What starts with a dash would be read as an option.
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err(format!("Not a branch name: {branch}"));
+    }
+    // The repository itself, also when `dir` is in one of its worktrees.
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let common = common.map_err(|_| "Not in a git repository")?;
+    let root = Path::new(&common)
+        .parent()
+        .ok_or("Not in a git repository")?;
+    let project = root.file_name().unwrap_or_default().to_string_lossy();
+    let path = root.with_file_name(format!("{project}-{}", branch.replace('/', "-")));
+    if !path.is_dir() {
+        let to = path.to_string_lossy();
+        git(root, &["worktree", "add", "-q", &to, "-b", branch])
+            .or_else(|_| git(root, &["worktree", "add", "-q", &to, branch]))?;
+    }
+    Ok(path)
+}
+
 /// Ask git about the repository holding `dir`, comparing its files with the
 /// commit `chosen` if that is one there. `None` outside a repository.
 pub fn probe(dir: &Path, chosen: Option<&str>) -> Option<Git> {

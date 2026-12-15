@@ -1057,6 +1057,12 @@ impl App {
             return Action::Nothing;
         };
         let (shown_tab, reading) = (view.tab, view.shown.is_some());
+        // Where the tab is, or else where the server is.
+        let here = shown_tab
+            .and_then(|id| self.tab(id))
+            .map(|tab| tab.cwd.clone())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| "/".into());
         let message = match word {
             "" => None,
             // A file or diff is closed first; then the client leaves, and
@@ -1081,12 +1087,14 @@ impl App {
                 self.show_in_side(client, Side::Changes);
                 None
             }
+            "worktree" => match git::worktree(&here, rest.trim()) {
+                Ok(dir) => {
+                    self.open(client, dir);
+                    None
+                }
+                Err(err) => Some(err),
+            },
             "tabnew" => {
-                let here = shown_tab
-                    .and_then(|id| self.tab(id))
-                    .map(|tab| tab.cwd.clone())
-                    .or_else(|| std::env::current_dir().ok())
-                    .unwrap_or_else(|| "/".into());
                 let cwd = folder(&here, rest.trim());
                 match cwd.is_dir() {
                     true => {
@@ -1680,6 +1688,42 @@ mod tests {
         press(&mut app, 0, KeyCode::Backspace, KeyModifiers::NONE);
         assert_eq!(view(&app, 0).command, None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn worktree_opens_a_tab_in_a_new_worktree_of_the_branch() {
+        let root = fixture("app-worktree");
+        let name = root.file_name().unwrap().to_string_lossy().into_owned();
+        let beside = root.with_file_name(format!("{name}-fix-it"));
+        let _ = std::fs::remove_dir_all(&beside);
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "worktree fix/it");
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some("Not in a git repository")
+        );
+
+        for args in [
+            &["init", "-q"][..],
+            &["commit", "-qm", "x", "--allow-empty"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            git.arg("-C").arg(&root);
+            git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            assert!(git.args(args).status().unwrap().success());
+        }
+        command(&mut app, 0, "worktree fix/it");
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tabs[1].cwd, beside);
+        assert!(git::is_commit(&root, "fix/it"));
+        // Asked for again, it is the same folder.
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "worktree fix/it");
+        assert_eq!(app.tabs[2].cwd, beside);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&beside).unwrap();
     }
 
     #[test]
