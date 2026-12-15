@@ -139,6 +139,9 @@ pub fn hook(args: &[String]) -> Result {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     let session = crate::agents::session(agent, &json);
+    // Only a question or a permission is waiting: Claude Code also notifies
+    // that it sits idle, a minute after it is done, and of other things.
+    let state = state.filter(|_| asks(&json));
     let said = state.and_then(|_| said_in(&json));
     runtime()?.block_on(async {
         if let Ok(mut stream) = connect().await {
@@ -153,15 +156,40 @@ pub fn hook(args: &[String]) -> Result {
     })
 }
 
-/// What an agent's JSON says it said, in a line.
+/// Whether a notification, if the JSON is one, asks something of you.
+fn asks(json: &serde_json::Value) -> bool {
+    match json["notification_type"].as_str() {
+        None => true,
+        Some(kind) => [
+            "permission_prompt",
+            "elicitation_dialog",
+            "agent_needs_input",
+        ]
+        .contains(&kind),
+    }
+}
+
+/// What an agent's JSON says it said, in a line: its message, or what an
+/// error was; else, for a permission, the tool and what it would do.
 fn said_in(json: &serde_json::Value) -> Option<String> {
-    let text = [
+    let said = [
         "message",
         "last_assistant_message",
         "last-assistant-message",
+        "error",
     ]
     .iter()
-    .find_map(|key| json[key].as_str())?;
+    .find_map(|key| json[key].as_str().map(str::to_string));
+    let tool = || {
+        let tool = json["tool_name"].as_str()?;
+        let input = &json["tool_input"];
+        let what = ["command", "file_path", "description"]
+            .iter()
+            .find_map(|key| input[key].as_str())
+            .unwrap_or_default();
+        Some(format!("{tool}: {what}"))
+    };
+    let text = said.or_else(tool)?;
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     Some(line.chars().take(200).collect())
 }
@@ -255,5 +283,26 @@ impl Drop for Screen {
         );
         let _ = stdout.flush();
         let _ = terminal::disable_raw_mode();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_says_what_waits_and_why() {
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        // Claude Code idle a minute after it is done asks nothing.
+        assert!(!asks(&json(r#"{"notification_type": "idle_prompt"}"#)));
+        assert!(asks(&json(r#"{"notification_type": "permission_prompt"}"#)));
+        assert!(asks(&json(r#"{"tool_name": "Bash"}"#)));
+        // A permission says the tool and what it would run.
+        let codex = json(r#"{"tool_name": "Bash", "tool_input": {"command": "rm -rf x"}}"#);
+        assert_eq!(said_in(&codex).unwrap(), "Bash: rm -rf x");
+        let claude = json(r#"{"message": "Claude needs your permission", "tool_name": "Bash"}"#);
+        assert_eq!(said_in(&claude).unwrap(), "Claude needs your permission");
+        let failed = json(r#"{"error": "rate_limit"}"#);
+        assert_eq!(said_in(&failed).unwrap(), "rate_limit");
     }
 }

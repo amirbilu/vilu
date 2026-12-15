@@ -19,22 +19,26 @@ const OLD: [&str; 2] = ["vilu2 set-state ", "vilu set-state "];
 
 /// Claude Code's hooks, and the state each says. Waiting is a question or a
 /// permission to give; after it, the next tool says it is working again.
-/// A session that starts says its id, to resume after a restart.
-const CLAUDE: [(&str, &str); 5] = [
+/// A session that starts says its id, to resume after a restart. A turn
+/// stopped with Esc, or by an error, ends without Stop.
+const CLAUDE: [(&str, &str); 7] = [
     ("SessionStart", "start"),
     ("UserPromptSubmit", "working"),
     ("PostToolUse", "working"),
     ("Notification", "waiting"),
     ("Stop", "done"),
+    ("Interrupt", "done"),
+    ("StopFailure", "done"),
 ];
 
 /// Codex's hooks, as Claude Code's.
-const CODEX: [(&str, &str); 5] = [
+const CODEX: [(&str, &str); 6] = [
     ("SessionStart", "start"),
     ("UserPromptSubmit", "working"),
     ("PostToolUse", "working"),
     ("PermissionRequest", "waiting"),
     ("Stop", "done"),
+    ("Interrupt", "done"),
 ];
 
 /// What `install-hooks codex` once put in config.toml, which the hooks
@@ -196,7 +200,8 @@ mod tests {
         let old = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "vilu2 set-state done"}]}]}}"#;
         let text = hooks(old, "claude", &CLAUDE).unwrap().unwrap();
         assert!(!text.contains("set-state") && text.contains("\"vilu hook claude done\""));
-        assert_eq!(text.matches("claude done").count(), 1);
+        let settings: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(settings["hooks"]["Stop"].as_array().unwrap().len(), 1);
         let config = "model = \"o3\"\nnotify = [\"vilu\", \"set-state\", \"done\"]\n";
         assert_eq!(without_notify(config).unwrap(), "model = \"o3\"\n");
         assert_eq!(without_notify("notify = [\"say\"]\n"), None);
