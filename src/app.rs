@@ -823,13 +823,19 @@ impl App {
         self.motion(client, Motion::Row(row))
     }
 
+    /// A key for the tab's program. One typed to an agent waiting for you
+    /// is your answer: declining stops it, and it says nothing after that.
     fn send_key(&mut self, client: usize, key: KeyEvent) -> Action {
         self.fit(client);
         let id = self.views.get(&client).and_then(|view| view.tab);
-        if let Some(tab) = id.and_then(|id| self.tab(id)) {
-            tab.terminal.key(key);
+        let Some(tab) = self.tabs.iter_mut().find(|tab| Some(tab.id) == id) else {
+            return Action::Nothing;
+        };
+        tab.terminal.key(key);
+        match tab.state.take_if(|state| *state == State::Waiting) {
+            Some(_) => Action::Redraw,
+            None => Action::Nothing,
         }
-        Action::Nothing
     }
 
     /// Move the cursor in the focused window.
@@ -2243,6 +2249,10 @@ mod tests {
         app.set_state(first, State::Done);
         app.set_state(second, State::Done);
         assert_eq!(states(&app), [(None, true), (None, false)]);
+        // A key typed to an agent waiting for you is your answer.
+        app.set_state(second, State::Waiting);
+        keys(&mut app, 0, "y");
+        assert_eq!(app.tabs[1].state, None);
         // A tab that is gone is told nothing.
         assert_eq!(app.set_state(99, State::Done), Action::Nothing);
         assert_eq!("waiting".parse(), Ok(State::Waiting));
