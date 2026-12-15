@@ -267,7 +267,7 @@ pub struct Areas {
 /// The last row, across, is the command line, for commands and messages.
 /// Above it the side column is on the right, one blank column away. Left of
 /// it the tabs get the top row, the statusline the bottom one, and the main
-/// window the rest.
+/// window the rest but a blank row above the statusline.
 pub fn areas(size: Size, side_open: bool) -> Areas {
     let (cols, rows) = (size.cols, size.rows);
     let command = Rect::new(0, rows.saturating_sub(1), cols, rows.min(1));
@@ -284,7 +284,10 @@ pub fn areas(size: Size, side_open: bool) -> Areas {
         false => (cols, Rect::default()),
     };
     let tabs = Rect::new(0, 0, left, upper.min(1));
-    let main = Rect::new(0, tabs.height, left, upper - tabs.height);
+    // A blank row keeps the main window off the statusline, when there is
+    // room for one.
+    let gap = u16::from(upper - tabs.height > 1);
+    let main = Rect::new(0, tabs.height, left, upper - tabs.height - gap);
     let bottom = Rect::new(0, upper, left, above.min(1));
     let list = match side.is_empty() {
         true => Rect::default(),
@@ -1927,18 +1930,18 @@ mod tests {
     fn the_screen_is_split_into_tabs_main_side_statusline_and_command_line() {
         let split = areas(SIZE, true);
         assert_eq!(split.tabs, Rect::new(0, 0, 68, 1));
-        assert_eq!(split.main, Rect::new(0, 1, 68, 21));
+        assert_eq!(split.main, Rect::new(0, 1, 68, 20));
         assert_eq!(split.side, Rect::new(69, 0, 31, 23));
         assert_eq!(split.list, Rect::new(70, 0, 29, 22));
         assert_eq!(split.bottom, Rect::new(0, 22, 68, 1));
         assert_eq!(split.command, Rect::new(0, 23, 100, 1));
-        assert_eq!(agent_size(SIZE, true), Size { cols: 68, rows: 21 });
+        assert_eq!(agent_size(SIZE, true), Size { cols: 68, rows: 20 });
         // Closed, the main window has the whole width.
         assert_eq!(
             agent_size(SIZE, false),
             Size {
                 cols: 100,
-                rows: 21
+                rows: 20
             }
         );
         // A narrow screen has no side column.
