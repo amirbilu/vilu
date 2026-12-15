@@ -22,7 +22,7 @@ vilu2                 attach, starting the server and a tab if needed;
                       a tab runs your $SHELL, where you start an agent
 vilu2 ls              what the server holds, and what each agent does
 vilu2 kill            stop the server, and every agent with it
-vilu2 tell STATE      from an agent's hooks: working, waiting or done
+vilu2 set-state S     from an agent's hooks: working, waiting or done
 
 TERMINAL mode         keys go to the program in the tab
   Ctrl-w N            to NORMAL mode
@@ -69,28 +69,32 @@ server opens them again: after a reboot, `vilu2` brings back your tabs with
 a shell in each. What ran in them is yours to start again, such as
 `claude --continue`.
 
-An agent can say what it is doing, from its hooks, with `vilu2 tell`. Each
-tab has `VILU2_TAB` and `VILU2_SOCKET` set, so a hook run by an agent in it
-knows where to report. A tab whose agent is working shows a turning mark;
-one waiting for you is amber until the agent goes on, and one done while you
-looked elsewhere is amber until you look. Outside a vilu2 tab, `vilu2 tell`
-does nothing, so the hooks do no harm anywhere else. For Claude Code, in
+A tab shows what its agent is doing: a turning mark while it works; amber
+while it waits for you, until it goes on; amber when it is done while you
+looked elsewhere, until you look. It knows from the progress bar terminals
+read (OSC 9;4, as Windows Terminal and Ghostty do: busy, done, paused),
+with nothing to set up for an agent that prints one. A progress bar cannot
+say that the agent waits for you; its hooks can, with `vilu2 set-state`.
+Each tab has `VILU2_TAB` and `VILU2_SOCKET` set, so a hook run by an agent
+in it knows where to report; outside a vilu2 tab, `vilu2 set-state` does
+nothing, so the hooks do no harm anywhere else. A progress bar ending does
+not end waiting: only the agent says it went on. For Claude Code, in
 `~/.claude/settings.json`:
 
 ```json
 {
   "hooks": {
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "vilu2 tell working" }] }],
-    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "vilu2 tell working" }] }],
-    "Notification": [{ "hooks": [{ "type": "command", "command": "vilu2 tell waiting" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "vilu2 tell done" }] }]
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state working" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state working" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state waiting" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "vilu2 set-state done" }] }]
   }
 }
 ```
 
 Waiting is a question or a permission to give; after you answer, the next
 tool's PostToolUse says it is working again. For Codex, in
-`~/.codex/config.toml`, `notify = ["vilu2", "tell", "done"]` says when each
+`~/.codex/config.toml`, `notify = ["vilu2", "set-state", "done"]` says when each
 turn ends.
 
 Keys can be changed in `~/.config/vilu2/config.toml` (or under

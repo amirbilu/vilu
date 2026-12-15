@@ -33,9 +33,9 @@ pub enum ToServer {
     List,
     /// `vilu2 kill`.
     Kill,
-    /// `vilu2 tell`, from an agent's hooks: what the agent in tab `tab`
-    /// is doing.
-    Tell { tab: usize, state: State },
+    /// `vilu2 set-state`, from an agent's hooks: what the agent in tab
+    /// `tab` is doing.
+    SetState { tab: usize, state: State },
 }
 
 /// What the server says to a client.

@@ -5,7 +5,7 @@
 //!   vilu2               attach, starting the server if it isn't running
 //!   vilu2 ls            whether the server runs, and its windows
 //!   vilu2 kill          stop the server and every tab in it
-//!   vilu2 tell STATE    from an agent's hooks: working, waiting or done
+//!   vilu2 set-state S   from an agent's hooks: working, waiting or done
 
 use std::{env, process::ExitCode};
 
@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         Some(SERVE) => server::serve::run(),
         Some("ls") => server::client::list(),
         Some("kill") => server::client::kill(),
-        Some("tell") => server::client::tell(args.get(1).map(String::as_str)),
+        Some("set-state") => server::client::set_state(args.get(1).map(String::as_str)),
         Some("-V" | "--version") => {
             println!("vilu2 {}", env!("CARGO_PKG_VERSION"));
             Ok(())

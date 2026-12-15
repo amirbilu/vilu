@@ -270,7 +270,7 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
             Action::Nothing
         }
         ToServer::Kill => Action::Stop,
-        ToServer::Tell { tab, state } => app.tell(tab, state),
+        ToServer::SetState { tab, state } => app.set_state(tab, state),
     }
 }
 

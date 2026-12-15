@@ -125,12 +125,12 @@ pub struct Tab {
     /// The commit `:changes` was told to compare with, instead of where the
     /// branch left master.
     against: Option<String>,
-    /// What its agent last said it was doing, with `vilu2 tell`: working,
+    /// What its agent last said it was doing, with `vilu2 set-state`: working,
     /// or waiting for you. Done is nothing.
     pub state: Option<State>,
 }
 
-/// What an agent says it is doing, with `vilu2 tell` from its hooks.
+/// What an agent says it is doing, with `vilu2 set-state` from its hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Working,
@@ -501,7 +501,7 @@ impl App {
             size,
             self.agent.clone(),
             Some(cwd.clone()),
-            // Where `vilu2 tell` reports to, from anything run in the tab.
+            // Where `vilu2 set-state` reports to, from anything run in the tab.
             vec![
                 ("VILU2_TAB".into(), id.to_string()),
                 (
@@ -1343,7 +1343,7 @@ impl App {
     /// What terminal `id` said.
     /// What tab `id`'s agent says it is doing. Done or waiting out of sight,
     /// its tab stands out as for the bell; waiting, until it goes on.
-    pub fn tell(&mut self, id: usize, state: State) -> Action {
+    pub fn set_state(&mut self, id: usize, state: State) -> Action {
         let seen = self.seen(id);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return Action::Nothing;
@@ -1362,6 +1362,16 @@ impl App {
     }
 
     pub fn on_term_event(&mut self, id: usize, event: TermEvent) -> Action {
+        // What a progress bar said, as the program printed it. Its end
+        // leaves a question to you standing: only an agent says it was
+        // answered.
+        let tab = self.tab(id);
+        let waiting = tab.is_some_and(|tab| tab.state == Some(State::Waiting));
+        if let Some(state) = tab.and_then(|tab| tab.terminal.progress())
+            && !(waiting && state == State::Done)
+        {
+            self.set_state(id, state);
+        }
         let seen = self.seen(id);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return Action::Nothing;
@@ -2223,18 +2233,18 @@ mod tests {
             let tabs = app.tabs.iter().map(|tab| (tab.state, tab.rang));
             tabs.collect::<Vec<_>>()
         };
-        app.tell(first, State::Working);
-        app.tell(second, State::Waiting);
+        app.set_state(first, State::Working);
+        app.set_state(second, State::Waiting);
         assert_eq!(
             states(&app),
             [(Some(State::Working), false), (Some(State::Waiting), false)]
         );
         // Done out of sight marks the tab, as the bell does; in sight, not.
-        app.tell(first, State::Done);
-        app.tell(second, State::Done);
+        app.set_state(first, State::Done);
+        app.set_state(second, State::Done);
         assert_eq!(states(&app), [(None, true), (None, false)]);
         // A tab that is gone is told nothing.
-        assert_eq!(app.tell(99, State::Done), Action::Nothing);
+        assert_eq!(app.set_state(99, State::Done), Action::Nothing);
         assert_eq!("waiting".parse(), Ok(State::Waiting));
         assert!("lost".parse::<State>().is_err());
     }

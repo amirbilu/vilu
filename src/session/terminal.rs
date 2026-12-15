@@ -34,6 +34,8 @@ use ratatui::{
 };
 use tokio::sync::mpsc;
 
+use crate::app::State;
+
 /// What every terminal says, tagged with the terminal's id: its screen
 /// changed, its program asks something, or its program ended.
 pub type Events = mpsc::UnboundedSender<(usize, Event)>;
@@ -89,19 +91,33 @@ pub struct Terminal {
     size: Size,
     /// The program's process.
     pid: Option<u32>,
-    /// The folder its shell last said it is in, with OSC 7.
-    told: Arc<FairMutex<Option<PathBuf>>>,
+    /// What its program last said in passing, out of the parser's sight.
+    told: Arc<FairMutex<Told>>,
+}
+
+/// What a program says in OSCs the parser drops, kept till it is asked.
+#[derive(Default)]
+struct Told {
+    /// The folder its shell is in, with OSC 7.
+    folder: Option<PathBuf>,
+    /// What its progress bar said last, with OSC 9;4; taken when read.
+    progress: Option<State>,
 }
 
 impl Terminal {
     /// The folder the program is in now, as a shell is after `cd`: where
     /// the system says, on systems that say, or else where the shell last
     /// said with OSC 7.
+    /// What the program's progress bar said since this was last asked.
+    pub fn progress(&self) -> Option<State> {
+        self.told.lock().progress.take()
+    }
+
     pub fn cwd(&self) -> Option<PathBuf> {
         let pid = self.pid?;
         std::fs::read_link(format!("/proc/{pid}/cwd"))
             .ok()
-            .or_else(|| self.told.lock().clone())
+            .or_else(|| self.told.lock().folder.clone())
     }
 
     /// Run `program` with `args` in a new terminal, in `cwd`, with `env`
@@ -130,7 +146,7 @@ impl Terminal {
         };
         let pty = tty::new(&options, size.window(), 0)?;
         let pid = pty.child().id();
-        let told = Arc::new(FairMutex::new(None));
+        let told = Arc::new(FairMutex::new(Told::default()));
         let pty = Heard::new(pty, proxy.clone(), told.clone())?;
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
@@ -164,7 +180,7 @@ impl Terminal {
             sender: None,
             size,
             pid: None,
-            told: Arc::new(FairMutex::new(None)),
+            told: Arc::new(FairMutex::new(Told::default())),
         }
     }
 
@@ -345,7 +361,8 @@ fn paint(grid: &Grid<Cell>, buf: &mut Buffer, area: Rect, first: i32) -> (usize,
 
 /// A program's pty, with an ear on what it prints: the notifications that
 /// terminals show (OSC 9, 777 and 99), which the parser drops, are heard
-/// here and told as the bell, which is what they ask for: attention.
+/// here and told as the bell, which is what they ask for: attention. So are
+/// a shell's folder (OSC 7) and a progress bar (OSC 9;4).
 struct Heard {
     pty: tty::Pty,
     reader: Listening,
@@ -355,16 +372,11 @@ struct Listening {
     file: File,
     osc: Osc,
     proxy: Proxy,
-    /// The folder the shell last said it is in, with OSC 7.
-    told: Arc<FairMutex<Option<PathBuf>>>,
+    told: Arc<FairMutex<Told>>,
 }
 
 impl Heard {
-    fn new(
-        pty: tty::Pty,
-        proxy: Proxy,
-        told: Arc<FairMutex<Option<PathBuf>>>,
-    ) -> io::Result<Heard> {
+    fn new(pty: tty::Pty, proxy: Proxy, told: Arc<FairMutex<Told>>) -> io::Result<Heard> {
         let file = pty.file().try_clone()?;
         let reader = Listening {
             file,
@@ -382,7 +394,8 @@ impl Read for Listening {
         for &byte in &buf[..read] {
             match self.osc.feed(byte) {
                 Some(Said::Notice) => self.proxy.send_event(Event::Bell),
-                Some(Said::Folder(folder)) => *self.told.lock() = Some(folder),
+                Some(Said::Folder(folder)) => self.told.lock().folder = Some(folder),
+                Some(Said::Progress(state)) => self.told.lock().progress = Some(state),
                 None => {}
             }
         }
@@ -483,7 +496,9 @@ impl Osc {
         }
         match () {
             _ if notifies(&self.said) => Some(Said::Notice),
-            _ => folder(&self.said).map(Said::Folder),
+            _ => folder(&self.said)
+                .map(Said::Folder)
+                .or_else(|| progress(&self.said).map(Said::Progress)),
         }
     }
 }
@@ -495,6 +510,21 @@ enum Said {
     Notice,
     /// The shell is in this folder: OSC 7.
     Folder(PathBuf),
+    /// What its progress bar says the program is doing: OSC 9;4.
+    Progress(State),
+}
+
+/// ConEmu's progress bar, `9;4;st;pr`, as Windows Terminal, Ghostty and
+/// others read it: 0 gone, 1 a share done, 2 an error, 3 busy without a
+/// share, 4 paused. There is no waiting for you in it but paused.
+fn progress(said: &[u8]) -> Option<State> {
+    let rest = said.strip_prefix(b"9;4;")?;
+    match rest.first()? {
+        b'0' | b'2' => Some(State::Done),
+        b'1' | b'3' => Some(State::Working),
+        b'4' => Some(State::Waiting),
+        _ => None,
+    }
 }
 
 /// The folder in OSC 7's `7;file://host/path`, its path percent-encoded,
@@ -756,6 +786,24 @@ mod tests {
             0
         );
         assert_eq!(heard(b"\x1b]9;1 file left\x07"), 1);
+    }
+
+    #[test]
+    fn a_progress_bar_says_what_the_program_is_doing() {
+        let said = |output: &[u8]| {
+            let mut osc = Osc::default();
+            output.iter().filter_map(|&byte| osc.feed(byte)).last()
+        };
+        let state = |state| Some(Said::Progress(state));
+        assert_eq!(said(b"\x1b]9;4;3\x07"), state(State::Working));
+        assert_eq!(said(b"\x1b]9;4;1;42\x1b\\"), state(State::Working));
+        assert_eq!(said(b"\x1b]9;4;0;0\x07"), state(State::Done));
+        assert_eq!(said(b"\x1b]9;4;4\x07"), state(State::Waiting));
+        assert_eq!(said(b"\x1b]9;4;7\x07"), None);
+        let terminal = Terminal::showing(Size { cols: 10, rows: 3 }, "");
+        terminal.told.lock().progress = Some(State::Working);
+        assert_eq!(terminal.progress(), Some(State::Working));
+        assert_eq!(terminal.progress(), None);
     }
 
     #[test]

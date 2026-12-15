@@ -326,27 +326,53 @@ async fn the_cursor_is_a_block_when_keys_are_ours() {
 }
 
 #[tokio::test]
-async fn an_agent_tells_what_it_is_doing_from_its_tab() {
-    let socket = socket("tell");
-    // The tab's program reports as an agent's hook would, from inside it.
+async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
+    let socket = socket("set-state");
+    // The tab's program reports as an agent's hook would, from inside it,
+    // then prints a progress bar that says it is done.
     let mut server = Server::start(
         &socket,
-        &format!("echo tab $VILU2_TAB; {BINARY} tell working; cat"),
+        &format!(
+            "echo tab $VILU2_TAB; {BINARY} set-state working; read _; printf '\\033]9;4;0\\007'; cat"
+        ),
     );
     let mut window = attach(&socket, 80, 16).await;
     frames_until(&mut window, "tab 0").await;
     let ls = |socket: &Path| text(&run(socket, &["ls"]));
-    let start = Instant::now();
-    while !ls(&socket).contains("1 vilu2 working") {
-        assert!(start.elapsed() < Duration::from_secs(5), "{}", ls(&socket));
-        sleep(Duration::from_millis(20));
-    }
+    let until = |socket: &Path, wanted: bool| {
+        let start = Instant::now();
+        while ls(socket).contains("1 vilu2 working") != wanted {
+            assert!(start.elapsed() < Duration::from_secs(5), "{}", ls(socket));
+            sleep(Duration::from_millis(20));
+        }
+    };
+    until(&socket, true);
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    until(&socket, false);
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "working"])
+            .status
+            .success()
+    );
+    until(&socket, true);
     // From the tab, done; from outside any tab, nothing, and no error.
-    assert!(run_in(&socket, Some(0), &["tell", "done"]).status.success());
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "done"])
+            .status
+            .success()
+    );
     assert!(!ls(&socket).contains("working"));
-    assert!(run_in(&socket, None, &["tell", "waiting"]).status.success());
+    assert!(
+        run_in(&socket, None, &["set-state", "waiting"])
+            .status
+            .success()
+    );
     assert!(!ls(&socket).contains("waiting"));
-    assert!(!run_in(&socket, Some(0), &["tell", "lost"]).status.success());
+    assert!(
+        !run_in(&socket, Some(0), &["set-state", "lost"])
+            .status
+            .success()
+    );
     // Nor does vilu2 attach inside one of its own tabs.
     let inside = run_in(&socket, Some(0), &[]);
     assert!(text(&inside).contains("already in a vilu2 tab"));

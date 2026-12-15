@@ -99,7 +99,7 @@ pub fn kill() -> Result {
 /// Say what the agent in this tab is doing: `working`, `waiting` or `done`.
 /// Run from an agent's hooks. Outside a vilu2 tab, or with the server gone,
 /// it does nothing, so the same hooks do no harm anywhere else.
-pub fn tell(state: Option<&str>) -> Result {
+pub fn set_state(state: Option<&str>) -> Result {
     let state: State = state.unwrap_or_default().parse()?;
     let Some(tab) = std::env::var("VILU2_TAB")
         .ok()
@@ -109,7 +109,7 @@ pub fn tell(state: Option<&str>) -> Result {
     };
     runtime()?.block_on(async {
         if let Ok(mut stream) = connect().await {
-            super::send(&mut stream, &ToServer::Tell { tab, state }).await?;
+            super::send(&mut stream, &ToServer::SetState { tab, state }).await?;
         }
         Ok(())
     })
