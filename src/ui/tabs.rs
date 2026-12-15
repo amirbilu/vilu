@@ -4,7 +4,7 @@ use ratatui::{Frame, layout::Rect, style::Style, text::Line};
 
 use crate::{
     app::{App, View},
-    theme::{ACTIVE_TAB, BAR, CHANGES, DIVIDER, INACTIVE_TAB},
+    theme::{ACTIVE_TAB, BAR, CHANGES, INACTIVE_TAB},
 };
 
 /// Longest a tab's name is shown.
@@ -29,11 +29,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
             (false, false) => Style::new().fg(INACTIVE_TAB).bg(BAR),
         };
         buf.set_stringn(area.x + start as u16, area.y, &label, width - start, style);
-        let divider = start + Line::from(label.as_str()).width();
-        if divider < width {
-            let style = Style::new().fg(DIVIDER).bg(BAR);
-            buf.set_stringn(area.x + divider as u16, area.y, "│", 1, style);
-        }
-        start = divider + 1;
+        // Side by side, as vim's tab line has them: the blanks around each
+        // name keep them apart.
+        start += Line::from(label.as_str()).width();
     }
 }

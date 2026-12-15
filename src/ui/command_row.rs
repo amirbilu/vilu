@@ -1,5 +1,5 @@
 //! The bottom row: a statusline drawn as the tab row is, labels on the
-//! tab row's grey split by thin lines, with the mode as a bold block at
+//! tab row's grey kept apart by blanks, with the mode as a bold block at
 //! the left end as the current tab is; or the `:` command being typed, or a
 //! message, in its place, as with Neovim's `cmdheight=0`.
 
@@ -42,10 +42,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     };
     let on = |fg: Color| Style::new().fg(fg).bg(BAR);
     let block = Style::new().fg(BAR).bg(color).bold();
-    let divider = || Span::styled("│", on(DIVIDER));
 
     // The mode, then the branch and how much changed, then what is shown.
-    let mut left = vec![Span::styled(format!(" {mode} "), block), divider()];
+    let mut left = vec![Span::styled(format!(" {mode} "), block)];
     if let Some(git) = tab.and_then(|tab| tab.changes.git.as_ref()) {
         let icon = if icons_enabled() { "\u{e0a0} " } else { "" };
         left.push(Span::styled(
@@ -66,7 +65,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
         for (sign, n, fg) in counts.into_iter().filter(|(_, n, _)| *n > 0) {
             left.push(Span::styled(format!("{sign}{n} "), on(fg)));
         }
-        left.push(divider());
     }
     let name = match &view.shown {
         Some(shown) => {
@@ -99,13 +97,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let mut right = Vec::new();
     let end = match &focused {
         Some((place, at)) => {
-            right.push(divider());
             right.push(Span::styled(format!(" {place} "), on(INACTIVE_TAB)));
             at.clone()
         }
         None => format!("{}/{}", index.map_or(0, |at| at + 1), app.tabs.len()),
     };
-    right.push(divider());
     right.push(Span::styled(format!(" {end} "), block));
 
     // The key typed so far, or the keys most likely wanted next.
