@@ -1,6 +1,7 @@
 //! Drawing the screen, and nothing else.
 
 mod command_row;
+mod popup;
 mod tabs;
 
 use ratatui::{
@@ -74,6 +75,21 @@ pub fn draw(frame: &mut Frame, app: &App, client: usize) {
     }
     command_row::draw(frame, areas.bottom, app, view);
     command_row::command_line(frame, areas.command, view);
+    // Names Tab goes through, above the command line, at the word they
+    // complete, over the main window.
+    if let Some(completion) = &view.completion {
+        let column = completion.before.chars().count() as u16;
+        let over = Rect::new(areas.command.x, 0, areas.command.width, areas.command.y);
+        let x = areas.command.x + column;
+        popup::draw(
+            frame,
+            over,
+            x,
+            areas.command.y,
+            &completion.items,
+            completion.at,
+        );
+    }
 }
 
 /// The side column: shaded like the tab row and the statusline, a blank

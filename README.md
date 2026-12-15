@@ -123,6 +123,11 @@ the cursor when you are in the files. A diff opens again where you left it.
 when its shell is at its prompt; with an agent still running there it says
 so, and `:q!` stops it. Closing the last tab stops the server.
 
+`Tab` in the command line completes, as in vim: a command's name, yours
+included, and an agent's after `:tabnew` or `:worktree branch`. What fits
+opens in a popup above it; `Tab` again for the next, `Shift-Tab` for the one
+before.
+
 `Esc` belongs to the program: it's how you stop an agent mid-task.
 
 ## Agents
@@ -165,9 +170,7 @@ goes to the next one that needs you, `[w` to the one before. `vilu2 ls` says the
 Below the tabs, `:agents` lists the agents installed, found on your PATH:
 Claude Code (`Claude`), Codex, Gemini, Copilot, Cursor (`cursor-agent`) and
 OpenCode. `Enter` on one starts it in a new tab, as `:tabnew Claude` does:
-the tab's shell is given the command, as if you had typed it. `Tab` after
-`:tabnew` completes an agent's name, as vim's wildmenu does: again for the
-next, `Shift-Tab` for the one before.
+the tab's shell is given the command, as if you had typed it.
 
 A program that rings the bell, or sends a notification (OSC 9, 777 or 99),
 while you look elsewhere turns its tab amber too.
@@ -222,6 +225,7 @@ src/
   config.rs          the keys, from keys.toml and your config file
   hooks.rs           install-hooks: agents' hooks set to say their state
   agents.rs          :agents, every tab's agent and the agents installed
+  complete.rs        what Tab completes in the command line
   agent.rs           what a new tab runs: your shell
   state.rs           the tabs saved between runs
   git.rs             what git says about a repository
@@ -237,6 +241,7 @@ src/
   ui/                drawing the screen, and nothing else
     tabs.rs            the row of tabs
     command_row.rs     the statusline, and the command line under it
+    popup.rs           a popup menu, for what Tab completes
   session/           one tab
     terminal.rs        the pseudo-terminal its program runs in, and its screen
   server/            the app as a background process, and its clients

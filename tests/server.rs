@@ -344,21 +344,21 @@ async fn an_agent_that_exits_closes_its_tab_and_tabnew_starts_another() {
 #[tokio::test]
 async fn tabnew_starts_an_agent_in_a_folder_and_gt_goes_back() {
     let socket = socket("tabs");
-    let mut server = Server::start(&socket, "echo in $(pwd); cat");
+    let mut server = Server::start(&socket, "echo $(pwd) is here; cat");
     let mut window = attach(&socket, 80, 16).await;
     frames_until(&mut window, "1 vilu2").await;
 
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
     type_text(&mut window, "N:tabnew /tmp").await;
     press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
-    frames_until_all(&mut window, &["in /tmp", "2 tmp"]).await;
+    // Only the cells that differ from the other tab's screen may be sent:
+    // the first "/" is the same in both.
+    frames_until_all(&mut window, &["tmp is here", "2 tmp"]).await;
     assert!(text(&run(&socket, &["ls"])).contains("2 tab(s)"));
 
     // Back on the first tab, its own agent's screen.
     press(&mut window, KeyCode::Char('w'), KeyModifiers::CONTROL).await;
     type_text(&mut window, "Ngt").await;
-    // Only the cells that differ from the other tab's are sent: "in /" is
-    // the same in both.
     let here = &env!("CARGO_MANIFEST_DIR")[1..];
     frames_until(&mut window, here).await;
 

@@ -4,6 +4,7 @@ mod agent;
 mod agents;
 mod app;
 mod changes;
+mod complete;
 mod config;
 mod diff;
 mod file;
