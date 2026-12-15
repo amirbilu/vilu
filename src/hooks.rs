@@ -66,7 +66,15 @@ pub fn install(agent: Option<&str>) -> Result {
             }
             println!("vilu: codex asks you to trust new hooks once, before they run");
         }
-        _ => return Err("install-hooks claude, or install-hooks codex".into()),
+        // Its plugins run in a server of its own, apart from the tab.
+        Some("opencode") => {
+            println!(
+                "vilu: opencode needs no hooks: started with :tabnew OpenCode, \
+                 it is resumed after a restart"
+            );
+            return Ok(());
+        }
+        _ => return Err("install-hooks claude, codex or opencode".into()),
     }
     if !on_path() {
         println!("vilu: the hooks run `vilu`, which is not on your PATH yet");

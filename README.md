@@ -7,11 +7,12 @@ and a server that keeps them running when you close the window.
 
 ![Two Claude Code sessions in vilu: starting them from the agents list, seeing both finish, reading one's diff, picking lines in it and sending them back to the agent](assets/demo.gif)
 
-- **Any agent.** Each tab is your shell; run Claude Code, Codex or anything
-  else in it, or `:tabnew Claude`.
+- **Claude Code, Codex, OpenCode.** Each tab is your shell: `:tabnew Claude`,
+  or run any agent in it yourself.
 - **Know who needs you.** A tab turns amber when its agent waits or finishes.
   `]w` jumps there.
-- **Detach.** `:detach`, and the agents keep working. Tabs survive a reboot.
+- **Detach.** `:detach`, and the agents keep working. After a reboot, each
+  tab comes back with its agent's conversation.
 - **Live diffs**, side by side, highlighted, updating as the agent types.
 - **Point, then ask.** `V` `y` `p` puts `src/app.rs:3-5` in the prompt.
 - **One binary.** No plugins, no config needed.
@@ -20,8 +21,17 @@ and a server that keeps them running when you close the window.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh
-vilu install-hooks claude   # and/or codex: lets tabs know the agent's state
 ```
+
+Then, for each agent you use:
+
+| Agent       | Setup                        | Tab shows working / waiting / done | Resumed after a reboot |
+| ----------- | ---------------------------- | ---------------------------------- | ---------------------- |
+| Claude Code | `vilu install-hooks claude`  | yes                                | yes                    |
+| Codex       | `vilu install-hooks codex`   | yes                                | yes                    |
+| OpenCode    | none needed                  | no                                 | when started with `:tabnew OpenCode` |
+
+Codex asks you once to trust the new hooks.
 
 Linux and macOS. Or `cargo install --locked --path .` in a clone.
 
@@ -32,7 +42,8 @@ Linux and macOS. Or `cargo install --locked --path .` in a clone.
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
   Option keys. A tab follows `cd` only if the shell prints OSC 7.
-- Uninstall: delete the binary, `~/.local/state/vilu`, and the hooks.
+- Uninstall: delete the binary, `~/.local/state/vilu`, and the `vilu hook`
+  entries in `~/.claude/settings.json` and `~/.codex/hooks.json`.
 
 </details>
 
@@ -71,11 +82,6 @@ vilu kill     # stop everything
 
 Plus the usual motions, counts, `/` search, and `Tab` completion. `Esc` goes
 to the agent.
-
-## Agents
-
-`vilu install-hooks claude` (or `codex`) lets a tab know when its agent is
-working, waiting for you, or done.
 
 ## Config
 

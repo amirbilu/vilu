@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    agents::{self, Agents},
+    agents::{self, Agents, Start},
     changes::Changes,
     complete::{self, Completion},
     config::{self, Act, Bind, Config},
@@ -108,7 +108,7 @@ pub enum News {
     Worktree {
         client: usize,
         dir: Result<PathBuf, String>,
-        command: Option<String>,
+        command: Option<Start>,
     },
 }
 
@@ -516,14 +516,18 @@ impl App {
     /// Start an agent in `cwd`, in a new tab the client then shows.
     /// A new tab in `cwd`, shown to `client`; with a command, typed to its
     /// shell, as you would.
-    fn open(&mut self, client: usize, cwd: PathBuf, command: Option<&str>) {
+    /// An agent that cannot say its session is given one, to resume.
+    fn open(&mut self, client: usize, cwd: PathBuf, start: Option<Start>) {
         let Some(view) = self.views.get(&client) else {
             return;
         };
         match self.spawn(cwd, agent_size(view.size, view.side_open)) {
             Ok(id) => {
-                if let (Some(command), Some(tab)) = (command, self.tab(id)) {
+                if let (Some((name, command)), Some(tab)) = (start, self.tabs.last_mut()) {
+                    let (command, session) = agents::begin(&name, &command);
                     tab.terminal.write(format!("{command}\r").into_bytes());
+                    tab.session = session;
+                    tab.resuming = tab.session.is_some();
                 }
                 self.show_tab(client, Some(id));
             }
@@ -1509,7 +1513,7 @@ impl App {
                 match (command, cwd.is_dir()) {
                     (Err(err), _) => Some(err),
                     (Ok(command), true) => {
-                        self.open(client, cwd, command.as_deref());
+                        self.open(client, cwd, command);
                         None
                     }
                     (_, false) => Some(format!("no such folder: {}", cwd.display())),
@@ -1576,15 +1580,15 @@ impl App {
         complete::complete(line, &agents, &self.config.prompts)
     }
 
-    /// The command of the agent `name`, if a name is given: an error for a
-    /// name that is an agent's yet not installed, or no agent's.
-    fn agent_named(&self, name: &str) -> Result<Option<String>, String> {
+    /// The agent `name` and its command, if a name is given: an error for
+    /// a name that is an agent's yet not installed, or no agent's.
+    fn agent_named(&self, name: &str) -> Result<Option<Start>, String> {
         if name.is_empty() {
             return Ok(None);
         }
         let installed = agents::installed(&self.config.agents);
-        if let Some((_, command)) = installed.iter().find(|(known, _)| known == name) {
-            return Ok(Some(command.clone()));
+        if let Some(start) = installed.into_iter().find(|(known, _)| known == name) {
+            return Ok(Some(start));
         }
         Err(
             match agents::KNOWN.iter().find(|(known, _)| *known == name) {
@@ -1855,7 +1859,7 @@ impl App {
                 dir,
                 command,
             } => match dir {
-                Ok(dir) => self.open(client, dir, command.as_deref()),
+                Ok(dir) => self.open(client, dir, command),
                 Err(err) => match self.views.get_mut(&client) {
                     Some(view) => view.message = Some(err),
                     None => return false,

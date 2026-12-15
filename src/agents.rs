@@ -43,11 +43,47 @@ pub fn session(command: &str, json: &serde_json::Value) -> Option<Session> {
     let id = ["session_id", "sessionID", "thread-id"]
         .iter()
         .find_map(|key| json[key].as_str())?;
-    let fits = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    (!id.is_empty() && id.len() <= 100 && id.chars().all(fits)).then(|| Session {
+    session_ok(id).then(|| Session {
         agent: agent.to_string(),
         id: id.to_string(),
     })
+}
+
+/// Whether `id` may be typed to a shell: letters, digits, `-` and `_`.
+fn session_ok(id: &str) -> bool {
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !id.is_empty() && id.len() <= 100 && id.chars().all(fits)
+}
+
+/// What starts `agent` with `command`, and its session, if vilu chooses
+/// it: OpenCode's hooks run apart from its tabs, so a tab cannot learn
+/// it, yet it takes a session's id to make, as to resume.
+pub fn begin(agent: &str, command: &str) -> (String, Option<Session>) {
+    if agent != "OpenCode" {
+        return (command.to_string(), None);
+    }
+    let id = new_id();
+    let command = resume(agent, command, &id).unwrap_or_default();
+    let agent = agent.to_string();
+    (command, Some(Session { agent, id }))
+}
+
+/// A new id in OpenCode's form: `ses_`, the time, and chance.
+fn new_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    // Each RandomState is seeded anew, which is chance enough here.
+    let mut chance = RandomState::new().hash_one(now) as u128
+        | (RandomState::new().hash_one(std::process::id()) as u128) << 64;
+    let mut id = format!("ses_{:012x}", now.as_millis() & 0xffff_ffff_ffff);
+    for _ in 0..14 {
+        id.push(DIGITS[(chance % 62) as usize] as char);
+        chance /= 62;
+    }
+    id
 }
 
 /// What resumes session `id` of `agent`, started with `command`.
@@ -327,6 +363,16 @@ mod tests {
             resume("OpenCode", "opencode", "a").unwrap(),
             "opencode --session a"
         );
+    }
+
+    #[test]
+    fn opencode_is_given_a_new_session_it_can_take() {
+        let (command, session) = begin("OpenCode", "opencode");
+        let id = session.unwrap().id;
+        assert_eq!(command, format!("opencode --session {id}"));
+        assert!(id.starts_with("ses_") && id.len() == 30 && session_ok(&id));
+        assert_ne!(begin("OpenCode", "opencode").0, command);
+        assert_eq!(begin("Claude", "claude"), ("claude".into(), None));
     }
 
     #[test]

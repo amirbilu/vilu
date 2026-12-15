@@ -46,6 +46,7 @@ FROM A SHELL
   vilu ls        the tabs, and what each agent is doing
   vilu kill      stop the server and every agent
   vilu install-hooks claude|codex
-                 let tabs know when an agent waits or is done
+                 let tabs know when an agent waits or is done,
+                 and resume it after a reboot
 
 Keys can be changed in ~/.config/vilu/config.toml.
