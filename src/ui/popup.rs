@@ -48,9 +48,11 @@ pub fn draw(frame: &mut Frame, area: Rect, x: u16, y: u16, items: &[Item], chose
         .min(area.right().saturating_sub(width))
         .max(area.x);
     let outer = Rect::new(x, y - height as u16 - 2, width, height as u16 + 2);
-    let thin = Style::new().fg(DIVIDER).bg(BAR);
+    // The line is drawn in the middle of its cells: on the window's own
+    // background, it goes round the grey and not inside it.
+    let thin = Style::new().fg(DIVIDER);
     frame.render_widget(Clear, outer);
-    frame.render_widget(Block::bordered().border_style(thin).style(thin), outer);
+    frame.render_widget(Block::bordered().border_style(thin), outer);
     let (x, top, width) = (x + 1, outer.y + 1, width - 2);
     for (row, (at, item)) in items
         .iter()
@@ -113,6 +115,14 @@ mod tests {
         assert_eq!(rows[5], "  │name1  does │              ");
         assert_eq!(rows[6], "  └────────────┘              ");
         assert!(rows[2].trim().is_empty() && rows[7].trim().is_empty());
+        // The border is on the background; the names are on the grey.
+        let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, Rect::new(0, 0, 30, 8), 3, 7, &items(2), 1))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 4)].bg, ratatui::style::Color::Reset);
+        assert_eq!(buffer[(3, 4)].bg, BAR);
     }
 
     #[test]
