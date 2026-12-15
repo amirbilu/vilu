@@ -1,0 +1,123 @@
+name: Release
+
+# Push a tag to release: git tag v0.2.0 && git push origin v0.2.0. The tag
+# must match the version in Cargo.toml. A manual run builds the assets of a
+# tag that already exists again.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The existing tag to build again, as in v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # The binary, and the start of each archive's name: install.sh's NAME.
+  BINARY: vilu2
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The release is created once here, as a draft, so that the build jobs only
+  # upload to it, and the install script never finds one half built.
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "The tag is $TAG but Cargo.toml says $version" >&2
+            exit 1
+          fi
+      - name: Create the release as a draft, if there is none
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 ||
+            gh release create "$TAG" --title "$TAG" --verify-tag --draft --generate-notes
+
+  build:
+    needs: release
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+      # For the attestation that the archive was built here.
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each built on a machine of its own kind, so no cross toolchains. The
+        # Linux builds are linked statically against musl, so that one binary
+        # runs on any Linux, whatever C library it has and however old.
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            name: linux-aarch64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            name: macos-aarch64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            name: macos-x86_64
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      # A job's env cannot read the workflow's, so its name is made here.
+      - name: Name the archive
+        run: echo "ARCHIVE=$BINARY-${{ matrix.name }}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$TARGET"
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Check that the binary runs, and on Linux needs no shared libraries
+        run: |
+          binary="target/$TARGET/release/$BINARY"
+          "$binary" --version
+          case "$TARGET" in
+            *-musl)
+              if readelf --dynamic "$binary" | grep -q NEEDED; then
+                echo "$binary is not static" >&2
+                exit 1
+              fi
+              ;;
+          esac
+      - name: Package
+        run: |
+          mkdir "$ARCHIVE"
+          cp "target/$TARGET/release/$BINARY" LICENSE README.md "$ARCHIVE/"
+          tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
+          shasum -a 256 "$ARCHIVE.tar.gz" > "$ARCHIVE.tar.gz.sha256"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ env.ARCHIVE }}.tar.gz
+      - name: Upload
+        run: gh release upload "$TAG" "$ARCHIVE.tar.gz" "$ARCHIVE.tar.gz.sha256" --clobber
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release, now that every archive is on it
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

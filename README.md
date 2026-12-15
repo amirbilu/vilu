@@ -17,11 +17,18 @@ The bottom row is a statusline drawn like the tab row: TERMINAL at its left
 end means keys go to the program in the tab; elsewhere the cursor is a
 block, as in vim.
 
-Not released yet. To build it and put it on your PATH, with Rust:
+On Linux or macOS, the latest release, into `~/.local/bin`:
 
 ```
-cargo install --locked --path .
+curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu2/master/install.sh | sh
 ```
+
+`VILU2_VERSION=v0.1.0` picks another release, and `VILU2_INSTALL_DIR`
+another folder. Or build it with Rust: `cargo install --locked --path .`
+
+A release is a tag that matches the version in `Cargo.toml`:
+`git tag v0.1.0 && git push origin v0.1.0` builds it for Linux and macOS,
+x86-64 and ARM, and publishes it once every build is on it.
 
 ```
 vilu2                 attach, starting the server and a tab if needed;
