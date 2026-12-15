@@ -153,12 +153,28 @@ pub struct View {
     /// The row a selection of lines in the main window began on, while
     /// lines are being picked with `V`.
     pub visual: Option<usize>,
+    /// Where the last diff put away was left: its repository, file, row and
+    /// top. It opens there again.
+    left: Option<(PathBuf, String, usize, usize)>,
 }
 
 impl View {
     /// What window `at` shows. The main window has no buffer while the
     /// program in the tab is live in it: typed to, or seen from the side.
     /// In Normal mode it is read as one, as in vim's Terminal-Normal mode.
+    /// Take the file or diff out of the main window, keeping a diff's
+    /// place. Whether there was one.
+    fn put_away(&mut self) -> bool {
+        let window = self.windows[MAIN];
+        match self.shown.take() {
+            Some(Shown::Diff(diff, root)) => {
+                self.left = Some((root, diff.file.path, window.row, window.top));
+                true
+            }
+            shown => shown.is_some(),
+        }
+    }
+
     pub fn buffer<'a>(&'a self, tab: Option<&'a Tab>, at: usize) -> Option<Buffer<'a>> {
         Some(match (at, &self.shown, self.side) {
             (MAIN, Some(Shown::File(file)), _) => Buffer::File(file),
@@ -302,6 +318,7 @@ impl App {
             focus: MAIN,
             shown: None,
             visual: None,
+            left: None,
         };
         self.views.insert(client, view);
         match self.recent.or(self.tabs.first().map(|tab| tab.id)) {
@@ -336,7 +353,7 @@ impl App {
             view.windows = [Window::default(); 2];
         }
         view.tab = id;
-        view.shown = None;
+        view.put_away();
         view.focus = MAIN;
         view.pending = None;
         view.mode = match id {
@@ -1027,7 +1044,7 @@ impl App {
             return;
         };
         view.visual = None;
-        if view.shown.take().is_some() || view.focus != MAIN {
+        if view.put_away() || view.focus != MAIN {
             view.focus = MAIN;
             if view.tab.is_some() {
                 view.mode = Mode::Terminal;
@@ -1476,13 +1493,23 @@ impl App {
 
 /// Put a file or diff in a client's main window with the cursor on `row`,
 /// and go there to read it.
+/// A diff opens where it was left, if it was the last one put away.
 fn show(view: &mut View, shown: Shown, row: usize) {
+    view.put_away();
+    let (row, top) = match (&shown, &view.left) {
+        (Shown::Diff(diff, root), Some((at, path, row, top)))
+            if root == at && diff.file.path == *path =>
+        {
+            (*row, *top)
+        }
+        _ => (row, row.saturating_sub(3)),
+    };
     view.shown = Some(shown);
     view.visual = None;
     view.focus = MAIN;
     view.mode = Mode::Normal;
     let window = &mut view.windows[MAIN];
-    (window.row, window.col, window.top) = (row, 0, row.saturating_sub(3));
+    (window.row, window.col, window.top) = (row, 0, top);
 }
 
 fn folder_name(path: &Path) -> String {
@@ -1797,6 +1824,16 @@ mod tests {
             panic!("no diff shown");
         };
         assert_eq!(diff.file.path, "b/c.txt");
+        // Put away and opened again, a diff is where it was left.
+        keys(&mut app, 0, "j");
+        let place = view(&app, 0).windows[MAIN].row;
+        keys(&mut app, 0, "^l\n");
+        let Some(Shown::Diff(diff, _)) = &view(&app, 0).shown else {
+            panic!("no diff shown");
+        };
+        assert_eq!(diff.file.path, "b/c.txt");
+        assert_ne!(diff.first_change(), place);
+        assert_eq!(view(&app, 0).windows[MAIN].row, place);
         // The last file has no other after it.
         keys(&mut app, 0, "]c]c");
         assert_eq!(view(&app, 0).message.as_deref(), Some("No more changes"));

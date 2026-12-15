@@ -39,13 +39,14 @@ NORMAL mode
   j k G gg  Ctrl-d/u  move, as in vim; a number counts: 5j, 42G
   :42                 to line 42; in a diff, the file's line 42
   Enter               in the side column: open a folder, file or diff
+                      a diff opens again where you left it
   -                   the folder above
   ]c  [c              next and previous change, on to the next file
   /text  n  N        search the window, and on or back; capitals must match
   V  y               pick lines, and keep them
   p                   put them in the tab's program as path:12-14, to
                       say what to do with them
-  Ctrl-o              back to the agent from a file or diff
+  Ctrl-o              back to TERMINAL mode from a file or diff
   Ctrl-w c            in the side column: close it
   :files  :changes    what the side column shows, opening it
   :changes HEAD~1     compare with that commit; :changes to go back
