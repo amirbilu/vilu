@@ -1586,7 +1586,11 @@ impl App {
         if text.is_empty() || self.asked(client) {
             return Action::Redraw;
         }
-        let head = said.lines().next().unwrap_or_default().to_string();
+        // On the row below: the lines, and what was said of them.
+        let shown = self.config.prompts.get(text).map_or(text, String::as_str);
+        let head = said.lines().next().unwrap_or_default().trim_end();
+        let head = head.strip_suffix(shown).unwrap_or(head).trim_end();
+        let told = format!("Said of {head}: {}", shown.replace('\n', " "));
         if let Some(tab) = self.tab(id) {
             tab.terminal.paste(&said);
             tab.terminal.key(KeyEvent::from(KeyCode::Enter));
@@ -1596,7 +1600,7 @@ impl App {
         }
         if let Some(view) = self.views.get_mut(&client) {
             view.visual = None;
-            view.message = Some(format!("Said to the agent: {head}"));
+            view.message = Some(told);
         }
         Action::Redraw
     }
@@ -2705,7 +2709,7 @@ mod tests {
         keys(&mut app, 0, "why?\n");
         assert_eq!(
             view(&app, 0).message.as_deref(),
-            Some("Said to the agent: a.txt:1-2")
+            Some("Said of a.txt:1-2: why?")
         );
         // The diff stays, the lines no longer picked.
         assert!(matches!(view(&app, 0).shown, Some(Shown::Diff(..))));
@@ -2844,6 +2848,10 @@ mod tests {
         );
         keys(&mut app, 0, ":Explain\n");
         assert!(matches!(view(&app, 0).shown, Some(Shown::File(_))));
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some("Said of a.txt:2: Explain this.")
+        );
         keys(&mut app, 0, "V");
         press(&mut app, 0, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(view(&app, 0).visual, None);
