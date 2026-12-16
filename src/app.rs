@@ -41,6 +41,10 @@ use crate::{
 pub const MAIN: usize = 0;
 pub const SIDE: usize = 1;
 
+/// The most rows of a diff that go to the agent as they are shown, with
+/// what you say of them.
+const QUOTED: usize = 20;
+
 /// What `:help` shows.
 const HELP: &str = include_str!("help.txt");
 
@@ -331,7 +335,7 @@ pub fn agent_size(size: Size, side_open: bool) -> Size {
 pub struct App {
     /// Of agents to start, those whose hooks are not installed: asked of
     /// their files each time, as they are installed while vilu runs.
-    pub lacking: fn(&[Start]) -> Vec<(String, &'static str)>,
+    pub without_hooks: fn(&[Start]) -> Vec<(String, &'static str)>,
     /// A tab began to call for you out of sight: the clients' terminals
     /// ring once.
     bell: bool,
@@ -366,7 +370,7 @@ impl App {
     /// they do, and work done to the side reports to `news`.
     pub fn new(agent: (String, Vec<String>), events: Events, news: UnboundedSender<News>) -> App {
         App {
-            lacking: crate::hooks::lacking,
+            without_hooks: crate::hooks::without_hooks,
             bell: false,
             started: Instant::now(),
             tabs: Vec::new(),
@@ -548,10 +552,12 @@ impl App {
         };
         match self.spawn(cwd, agent_size(view.size, view.side_open)) {
             Ok(id) => {
-                let lacking = (self.lacking)(start.as_slice()).pop();
+                let without_hooks = (self.without_hooks)(start.as_slice()).pop();
                 self.begin(start);
                 self.show_tab(client, Some(id));
-                if let (Some((name, word)), Some(view)) = (lacking, self.views.get_mut(&client)) {
+                if let (Some((name, word)), Some(view)) =
+                    (without_hooks, self.views.get_mut(&client))
+                {
                     view.message = Some(crate::hooks::note(&name, word));
                 }
             }
@@ -924,6 +930,10 @@ impl App {
             }
             YankLine => {}
             Put => self.put(client),
+            // As vim's: with lines picked, a command is about them.
+            Command if view.visual.is_some() => {
+                view.command = Some(format!(":{}", complete::RANGE));
+            }
             Command => view.command = Some(":".into()),
             Search => view.command = Some("/".into()),
             SearchBack => view.command = Some("?".into()),
@@ -979,6 +989,9 @@ impl App {
     /// Type `text` to the tab's program and press Enter, and show it doing
     /// that, in TERMINAL mode.
     fn prompt(&mut self, client: usize, text: &str) {
+        if self.asked(client) {
+            return;
+        }
         self.back(client);
         let Some(view) = self.views.get_mut(&client) else {
             return;
@@ -1301,6 +1314,9 @@ impl App {
             }
             return;
         }
+        if self.asked(client) {
+            return;
+        }
         self.back(client);
         if let Some(view) = self.views.get_mut(&client) {
             view.mode = Mode::Terminal;
@@ -1524,9 +1540,70 @@ impl App {
         }
     }
 
+    /// The agent is asking you something: what vilu types would be taken
+    /// for the answer. Said in `client`, and whether it is so.
+    fn asked(&mut self, client: usize) -> bool {
+        let id = self.views.get(&client).and_then(|view| view.tab);
+        let asked = id
+            .and_then(|id| self.tab(id))
+            .is_some_and(|tab| tab.state == Some(State::Waiting));
+        if let (true, Some(view)) = (asked, self.views.get_mut(&client)) {
+            view.message = Some("The agent is asking you something: Ctrl-o goes to it".into());
+        }
+        asked
+    }
+
+    /// What `:'<,'>text` says to the agent: the lines picked, then `text`,
+    /// or the prompt of that name. A diff's lines go with it as they are
+    /// shown, if they are few: the file may have changed by the time the
+    /// agent looks.
+    fn remark(&self, client: usize, text: &str) -> Option<String> {
+        let text = self.config.prompts.get(text).map_or(text, String::as_str);
+        let view = self.views.get(&client)?;
+        let (first, last) = view.selection()?;
+        let picked = self.selection_text(client)?;
+        let picked = picked.trim_end();
+        Some(match &view.shown {
+            Some(Shown::Diff(diff, _)) if last - first < QUOTED => {
+                let head = picked.lines().next().unwrap_or_default().trim_end();
+                format!("{head}\n{}\n{text}", diff.quoted(first, last).join("\n"))
+            }
+            _ if picked.contains('\n') => format!("{picked}\n{text}"),
+            _ => format!("{picked} {text}"),
+        })
+    }
+
+    /// `:'<,'>text`: say it to the tab's agent about the lines picked, and
+    /// stay where they are read.
+    fn comment(&mut self, client: usize, text: &str) -> Action {
+        let id = self.views.get(&client).and_then(|view| view.tab);
+        let (Some(said), Some(id)) = (self.remark(client, text), id) else {
+            return Action::Redraw;
+        };
+        if text.is_empty() || self.asked(client) {
+            return Action::Redraw;
+        }
+        let head = said.lines().next().unwrap_or_default().to_string();
+        if let Some(tab) = self.tab(id) {
+            tab.terminal.paste(&said);
+            tab.terminal.key(KeyEvent::from(KeyCode::Enter));
+            if tab.hooked {
+                self.set_state(id, State::Working, None);
+            }
+        }
+        if let Some(view) = self.views.get_mut(&client) {
+            view.visual = None;
+            view.message = Some(format!("Said to the agent: {head}"));
+        }
+        Action::Redraw
+    }
+
     /// Run a `:` command typed in `client`.
     fn run(&mut self, client: usize, line: &str) -> Action {
         let line = line.trim();
+        if let Some(text) = line.strip_prefix(complete::RANGE) {
+            return self.comment(client, text.trim());
+        }
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         let Some(view) = self.views.get(&client) else {
             return Action::Nothing;
@@ -1623,8 +1700,8 @@ impl App {
             "agents" | "tabs" | "ls" => {
                 let starts = agents::installed(&self.config.agents);
                 if let Some(view) = self.views.get_mut(&client) {
-                    let lacking = (self.lacking)(&starts);
-                    let agents = Agents::of(&self.tabs, Some(starts)).lacking(lacking);
+                    let without_hooks = (self.without_hooks)(&starts);
+                    let agents = Agents::of(&self.tabs, Some(starts)).without_hooks(without_hooks);
                     let row = shown_tab.map_or(0, |id| agents.row_of(id));
                     show(view, Shown::Agents(agents), row);
                 }
@@ -2247,7 +2324,7 @@ mod tests {
     fn app() -> App {
         let (events, news) = (mpsc::unbounded_channel().0, mpsc::unbounded_channel().0);
         let mut app = App::new(("cat".into(), Vec::new()), events, news);
-        app.lacking = |_| Vec::new();
+        app.without_hooks = |_| Vec::new();
         app
     }
 
@@ -2614,6 +2691,32 @@ mod tests {
         // Its second row pairs `\tworld` with `there`, line 2 now.
         keys(&mut app, 0, "jjVy");
         assert_eq!(app.register, "a.txt:2 ");
+        // With lines picked, `:` is about them, as in vim: what is typed
+        // is said to the agent, with the lines as the diff shows them.
+        keys(&mut app, 0, "ggjVj:");
+        assert_eq!(view(&app, 0).command.as_deref(), Some(":'<,'>"));
+        assert_eq!(
+            app.remark(0, "why?").as_deref(),
+            Some("a.txt:1-2\n hello\n-    world\n+there\nwhy?")
+        );
+        keys(&mut app, 0, "why?\n");
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some("Said to the agent: a.txt:1-2")
+        );
+        // The diff stays, the lines no longer picked.
+        assert!(matches!(view(&app, 0).shown, Some(Shown::Diff(..))));
+        assert_eq!(view(&app, 0).visual, None);
+        // An agent that asks something is not typed to.
+        app.set_state(id, State::Waiting, None);
+        keys(&mut app, 0, "V:why?\n");
+        let asking = "The agent is asking you something: Ctrl-o goes to it";
+        assert_eq!(view(&app, 0).message.as_deref(), Some(asking));
+        assert!(view(&app, 0).visual.is_some());
+        keys(&mut app, 0, "yp");
+        assert_eq!(view(&app, 0).message.as_deref(), Some(asking));
+        assert!(!view(&app, 0).typing());
+        app.set_state(id, State::Working, None);
         // The diff opens on its one change, so ]c goes to the next file.
         keys(&mut app, 0, "]c");
         let Some(Shown::Diff(diff, _)) = &view(&app, 0).shown else {
@@ -2727,6 +2830,17 @@ mod tests {
         // One line, and Esc stops picking.
         keys(&mut app, 0, "Vy");
         assert_eq!(app.register, "a.txt:2 ");
+        // Said of lines in a file, the reference is enough; a prompt's
+        // name stands for its text.
+        app.set_config(config::with("[prompts]\nExplain = \"Explain this.\""));
+        keys(&mut app, 0, "V");
+        assert_eq!(app.remark(0, "why?").as_deref(), Some("a.txt:2 why?"));
+        assert_eq!(
+            app.remark(0, "Explain").as_deref(),
+            Some("a.txt:2 Explain this.")
+        );
+        keys(&mut app, 0, ":Explain\n");
+        assert!(matches!(view(&app, 0).shown, Some(Shown::File(_))));
         keys(&mut app, 0, "V");
         press(&mut app, 0, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(view(&app, 0).visual, None);
@@ -2991,7 +3105,7 @@ mod tests {
     #[test]
     fn an_agent_without_its_hooks_is_said_to_be_where_it_is_started() {
         let mut app = app();
-        app.lacking = |starts| {
+        app.without_hooks = |starts| {
             let claude = starts.iter().find(|(name, _)| name == "Claude");
             claude
                 .map(|_| ("Claude".to_string(), "claude"))

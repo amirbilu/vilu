@@ -22,6 +22,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("worktree", "a new tab on a branch of its own"),
 ];
 
+/// What vim puts after `:` when lines are picked: from the first of them
+/// to the last.
+pub const RANGE: &str = "'<,'>";
+
 /// Longest a prompt's text is shown beside its name.
 const INFO: usize = 40;
 
@@ -62,7 +66,18 @@ pub fn complete(
     prompts: &HashMap<String, String>,
 ) -> Option<Completion> {
     let typed = line.strip_prefix(':')?;
-    let (typed, items) = match typed.split_once(' ') {
+    // After the lines picked, text for the agent: a prompt's name.
+    let ranged = typed.strip_prefix(RANGE);
+    let (typed, items) = match ranged.unwrap_or(typed).split_once(' ') {
+        None if ranged.is_some() => {
+            let mut mine: Vec<Item> = prompts
+                .iter()
+                .map(|(name, text)| item(name, text.lines().next().unwrap_or_default()))
+                .collect();
+            mine.sort_by(|a, b| a.word.cmp(&b.word));
+            (ranged.unwrap_or_default(), mine)
+        }
+        Some(_) if ranged.is_some() => return None,
         None => {
             let mut mine: Vec<Item> = prompts
                 .iter()
@@ -125,6 +140,9 @@ mod tests {
             ["tabclose", "tabnew", "tabnext", "tabprevious"]
         );
         assert_eq!(words(":r"), ["Review"]);
+        // After lines picked, only text for the agent.
+        assert_eq!(words(":'<,'>"), ["Review"]);
+        assert_eq!(words(":'<,'>q"), [""; 0]);
         assert_eq!(words(":").len(), COMMANDS.len() + 1);
         assert_eq!(words(":tabnew "), ["Claude", "Codex"]);
         assert_eq!(words(":tabnew cl"), ["Claude"]);

@@ -93,7 +93,7 @@ pub fn install(agent: Option<&str>) -> Result {
 /// Of the agents there are to start, those whose hooks are not installed:
 /// each one's name, and the word `vilu hooks install` takes for it. An
 /// agent that needs none, or whose file cannot be read, is not among them.
-pub fn lacking(starts: &[crate::agents::Start]) -> Vec<(String, &'static str)> {
+pub fn without_hooks(starts: &[crate::agents::Start]) -> Vec<(String, &'static str)> {
     let lacks = |word: &str| {
         let (file, events) = match word {
             "claude" => (

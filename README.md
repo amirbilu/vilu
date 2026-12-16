@@ -17,8 +17,9 @@ already know.
   `cargo test`, editing `src/app.rs`, waiting on you.
 - **Read the change as it's made.** Live side-by-side diffs, highlighted,
   next to the agent writing them.
-- **Point, then ask.** Pick lines with `V`; `y` `p` drops `src/app.rs:3-5`
-  into the prompt.
+- **Point, then ask.** Pick lines of a diff with `V`, type `:` and what you
+  think of them, and the agent gets the lines and your words while you keep
+  reading. `y` `p` drops `src/app.rs:3-5` into its prompt instead.
 - **Walk away.** `:detach`, and the agents keep working. Reboot, and every
   tab comes back with its conversation.
 - **One binary.** No plugins, nothing to configure.
@@ -91,6 +92,7 @@ Anything running as you can do this, as with `tmux send-keys`.
 | `]w` `[w`                  | next, previous tab that needs you            |
 | `]c` `[c`                  | next, previous change                        |
 | `V` `y` `yy` `p`           | pick lines, yank, put in the prompt          |
+| `V` `:` text               | say it to the agent about the lines; stay    |
 | `Enter` `-` `Ctrl-o`       | open; up a folder; back to the program       |
 | `:tabnew [Agent] [dir]`    | new tab                                      |
 | `:worktree branch [Agent]` | new tab in a git worktree                    |

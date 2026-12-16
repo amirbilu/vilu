@@ -138,6 +138,33 @@ impl Diff {
             .collect()
     }
 
+    /// Rows `first..=last` as a patch has them: lines the file lost after
+    /// `-`, then those it gained after `+`, and those unchanged after a
+    /// blank.
+    pub fn quoted(&self, first: usize, last: usize) -> Vec<String> {
+        let (mut lines, mut gained) = (Vec::new(), Vec::new());
+        let rows = (first.max(1)..=last).filter_map(|row| self.rows.get(row - 1));
+        for row in rows {
+            match row {
+                Row::Lines {
+                    left,
+                    right,
+                    changed: true,
+                } => {
+                    lines.extend(left.iter().map(|(_, text)| format!("-{text}")));
+                    gained.extend(right.iter().map(|(_, text)| format!("+{text}")));
+                }
+                Row::Lines { right, .. } => {
+                    lines.append(&mut gained);
+                    lines.extend(right.iter().map(|(_, text)| format!(" {text}")));
+                }
+                Row::Note(_) => {}
+            }
+        }
+        lines.append(&mut gained);
+        lines
+    }
+
     /// The file's name on the first row, then one row per pair of lines.
     pub fn line_count(&self) -> usize {
         1 + self.rows.len()

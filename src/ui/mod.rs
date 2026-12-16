@@ -57,8 +57,8 @@ pub fn draw(frame: &mut Frame, app: &App, client: usize) {
         }
         (None, None) => {
             let starts = crate::agents::installed(&app.config.agents);
-            let lacking = (app.lacking)(&starts);
-            empty(frame, areas.main, lacking.first());
+            let without_hooks = (app.without_hooks)(&starts);
+            empty(frame, areas.main, without_hooks.first());
         }
     }
     side(frame, &areas.side, areas.list, view, tab);
@@ -134,7 +134,7 @@ fn window_cursor(window: &crate::vim::Window) -> Option<Position> {
 
 /// With no tab to show, vim's start screen: a `~` on every line after the
 /// first, and a few lines in the middle on what to type.
-fn empty(frame: &mut Frame, area: Rect, lacking: Option<&(String, &'static str)>) {
+fn empty(frame: &mut Frame, area: Rect, without_hooks: Option<&(String, &'static str)>) {
     let tilde = Style::new().fg(ACCENT);
     for y in area.top() + 1..area.bottom() {
         frame.buffer_mut()[(area.x, y)]
@@ -177,7 +177,7 @@ fn empty(frame: &mut Frame, area: Rect, lacking: Option<&(String, &'static str)>
     let width = rows.iter().map(Line::width).max().unwrap_or(0) as u16;
 
     // Under them, for an agent whose hooks are not installed, how to.
-    let note = lacking.map(|(name, word)| {
+    let note = without_hooks.map(|(name, word)| {
         Line::from(vec![
             Span::from(format!("so tabs say when {name} needs you, in a shell:  ")),
             Span::styled(format!("vilu hooks install {word}"), tilde),
@@ -222,9 +222,9 @@ mod tests {
     #[test]
     fn the_empty_screen_is_vims_start_screen() {
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-        let lacking = ("Claude".to_string(), "claude");
+        let without_hooks = ("Claude".to_string(), "claude");
         terminal
-            .draw(|frame| empty(frame, frame.area(), Some(&lacking)))
+            .draw(|frame| empty(frame, frame.area(), Some(&without_hooks)))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let row = |y: u16| -> String { (0..80).map(|x| buffer[(x, y)].symbol()).collect() };

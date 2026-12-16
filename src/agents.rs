@@ -153,7 +153,7 @@ pub struct Agents {
     starts: Option<Vec<Start>>,
     /// Those of them whose hooks are not installed, and the word that
     /// installs each one's.
-    lacking: Vec<(String, &'static str)>,
+    without_hooks: Vec<(String, &'static str)>,
 }
 
 struct Row {
@@ -188,26 +188,26 @@ impl Agents {
         Agents {
             rows: rows.collect(),
             starts,
-            lacking: Vec::new(),
+            without_hooks: Vec::new(),
         }
     }
 
     /// The list, saying of these agents that their hooks are not installed.
-    pub fn lacking(mut self, lacking: Vec<(String, &'static str)>) -> Agents {
-        self.lacking = lacking;
+    pub fn without_hooks(mut self, without_hooks: Vec<(String, &'static str)>) -> Agents {
+        self.without_hooks = without_hooks;
         self
     }
 
     /// The same list, with the tabs as they are now.
     pub fn again(&mut self, tabs: &[Tab]) {
-        let lacking = std::mem::take(&mut self.lacking);
-        *self = Agents::of(tabs, self.starts.take()).lacking(lacking);
+        let without_hooks = std::mem::take(&mut self.without_hooks);
+        *self = Agents::of(tabs, self.starts.take()).without_hooks(without_hooks);
     }
 
     /// What a row says of its agent's hooks, if they are not installed.
     fn note(&self, name: &str) -> String {
-        let lacking = self.lacking.iter().find(|(lacks, _)| lacks == name);
-        lacking.map_or(String::new(), |(_, word)| {
+        let without_hooks = self.without_hooks.iter().find(|(lacks, _)| lacks == name);
+        without_hooks.map_or(String::new(), |(_, word)| {
             format!("   no hooks: vilu hooks install {word}")
         })
     }

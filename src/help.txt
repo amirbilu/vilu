@@ -33,6 +33,8 @@ POINT, THEN ASK
   V              pick lines
   y              yank them; yy or Y yanks the line, 3yy three
   p              put them in the agent's prompt
+  :              say something of them, and stay: after :'<,'> type it,
+                 or a prompt's name; a diff's lines go with it
 
 COMMANDS
   :tabnew [Agent] [dir]       new tab, starting Agent
