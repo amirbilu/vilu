@@ -212,23 +212,6 @@ impl Terminal {
         self.term.lock().mode().contains(TermMode::ALT_SCREEN)
     }
 
-    /// Turn the mouse wheel for a full-screen program that listens for it.
-    /// Whether it does.
-    pub fn wheel(&self, down: bool, times: usize) -> bool {
-        let mode = *self.term.lock().mode();
-        let listens = mode.contains(TermMode::ALT_SCREEN | TermMode::SGR_MOUSE)
-            && mode.intersects(TermMode::MOUSE_MODE);
-        if listens {
-            let turn = if down {
-                "\x1b[<65;1;1M"
-            } else {
-                "\x1b[<64;1;1M"
-            };
-            self.write(turn.repeat(times).into_bytes());
-        }
-        listens
-    }
-
     pub fn key(&self, key: KeyEvent) {
         let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
         self.write(encode(key, app_cursor));
@@ -815,16 +798,6 @@ mod tests {
         terminal.render(&mut buf, area, 0);
         let row = |y| (0..3).map(|x| buf[(x, y)].symbol()).collect::<String>();
         assert_eq!([row(0), row(1), row(2)], ["one", "two", "thr"]);
-    }
-
-    #[test]
-    fn a_full_screen_program_may_listen_for_the_wheel() {
-        let size = Size { cols: 10, rows: 3 };
-        assert!(!Terminal::showing(size, "one").full_screen());
-        let full = Terminal::showing(size, "\x1b[?1049hone");
-        assert!(full.full_screen() && !full.wheel(true, 1));
-        let listening = Terminal::showing(size, "\x1b[?1049h\x1b[?1000h\x1b[?1006hone");
-        assert!(listening.wheel(true, 1));
     }
 
     #[test]

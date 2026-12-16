@@ -1,5 +1,5 @@
-//! A client of the server: it sets up the terminal, sends keys, mouse and
-//! size, and writes back the frames it receives.
+//! A client of the server: it sets up the terminal, sends keys and size,
+//! and writes back the frames it receives.
 
 use std::{
     env, fs,

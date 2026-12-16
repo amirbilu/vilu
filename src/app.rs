@@ -960,9 +960,8 @@ impl App {
     }
 
     /// A program that has the whole screen keeps what is off it to itself:
-    /// half a page down or up asks it for that as Page Down and Page Up, and
-    /// down or up past its last or first row turns its mouse wheel. `None`
-    /// for what it leaves to us.
+    /// half a page down or up asks it for that as Page Down and Page Up.
+    /// `None` for what it leaves to us.
     fn page(&self, client: usize, act: Act, times: usize) -> Option<Action> {
         let view = self.views.get(&client)?;
         let tab = view.tab.and_then(|id| self.tab(id))?;
@@ -970,8 +969,6 @@ impl App {
         if view.focus != MAIN || view.shown.is_some() || !terminal.full_screen() {
             return None;
         }
-        let row = view.windows[MAIN].row;
-        let last = terminal.line_count().saturating_sub(1);
         match act {
             Act::HalfPageDown | Act::HalfPageUp | Act::PageDown | Act::PageUp => {
                 let page = match act {
@@ -982,8 +979,6 @@ impl App {
                     terminal.key(KeyEvent::from(page));
                 }
             }
-            Act::Down if row == last => terminal.wheel(true, times).then_some(())?,
-            Act::Up if row == 0 => terminal.wheel(false, times).then_some(())?,
             _ => return None,
         }
         Some(Action::Nothing)
