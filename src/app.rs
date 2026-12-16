@@ -759,10 +759,13 @@ impl App {
         let typing = view.typing();
         let key = config::normal(pressed);
         // A number before a key; `0` alone is a key of its own.
+        // After the window key too, as vim has `Ctrl-w 3gt`: the one place a
+        // number is ours while typing to the program.
+        let windowed = matches!(view.pending[..], [first] if first == self.config.window_key
+            || (!typing && first == KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)));
         if let KeyCode::Char(digit @ '0'..='9') = key.code
             && key.modifiers.is_empty()
-            && !typing
-            && view.pending.is_empty()
+            && (windowed || (!typing && view.pending.is_empty()))
             && (digit != '0' || view.count > 0)
         {
             let digit = digit as usize - '0' as usize;
@@ -2920,6 +2923,12 @@ mod tests {
         assert!(view(&app, 0).typing());
         keys(&mut app, 0, "^gT");
         assert_eq!(shown(&app, 0), Some(second));
+        // With a number, the tab that has it.
+        keys(&mut app, 0, "^1gt");
+        assert_eq!(shown(&app, 0), Some(first));
+        keys(&mut app, 0, "^2gt");
+        assert_eq!(shown(&app, 0), Some(second));
+        assert!(view(&app, 0).typing() && view(&app, 0).count == 0);
         // Ctrl-w : takes a command, and leaves you typing.
         keys(&mut app, 0, "^:");
         assert_eq!(view(&app, 0).command.as_deref(), Some(":"));
