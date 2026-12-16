@@ -276,11 +276,12 @@ td:last-child { color: var(--muted); }
     <h2><span>Point, then ask</span><i>*vilu-point*</i></h2>
     <div class="point">
       <div>
-        <p class="sub">Pick lines in a diff, a file or the terminal, and they land in the prompt as the file and its lines. Every agent reads that.</p>
+        <p class="sub">Pick lines in a diff, a file or the terminal, and say what you think of them. The agent gets the lines and your words, and you keep reading.</p>
         <ol>
           <li><kbd>V</kbd> starts picking lines</li>
           <li><kbd>j</kbd> <kbd>k</kbd> grow the selection</li>
-          <li><kbd>y</kbd> yanks it, <kbd>p</kbd> puts it in the prompt</li>
+          <li><kbd>:</kbd> and your words send both to the agent</li>
+          <li>or <kbd>y</kbd> <kbd>p</kbd> puts the file and its lines in the prompt</li>
         </ol>
       </div>
       <div>
@@ -300,12 +301,12 @@ td:last-child { color: var(--muted); }
       <div>
         <span class="glyph strip" aria-hidden="true"><span>1 api ◐</span><span class="stopped">2 web</span></span>
         <h3>Know who needs you</h3>
-        <p>Claude Code, Codex and OpenCode, each in its own interface. A tab turns amber the moment its agent finishes or asks for permission, and <code>:agents</code> shows the rest: running <code>cargo test</code>, editing <code>src/app.rs</code>.</p>
+        <p>Claude Code, Codex and OpenCode, each in its own interface. A tab turns amber the moment its agent finishes or asks for permission, and your terminal rings once if you were looking elsewhere. <code>:agents</code> shows the rest: running <code>cargo test</code>, editing <code>src/app.rs</code>.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--green)">+ <span style="color:var(--pink)">-</span></span>
         <h3>Read the change as it's made</h3>
-        <p>Side-by-side diffs of everything since your branch left <code>main</code>, highlighted, next to the agent writing them. The file it's editing is marked.</p>
+        <p>Side-by-side diffs of everything since your branch left <code>main</code>, highlighted, committed or not: the pull request before it is one. The file the agent is editing is marked.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--violet)">:detach</span>
@@ -328,7 +329,7 @@ td:last-child { color: var(--muted); }
         <tr><td><kbd>:tabnew Claude</kbd></td><td>start an agent in a new tab; <kbd>Tab</kbd> lists them</td></tr>
         <tr><td><kbd>Ctrl-w N</kbd></td><td>stop typing, start reading; <kbd>i</kbd> to type again</td></tr>
         <tr><td><kbd>Enter</kbd></td><td>open the file or change under the cursor</td></tr>
-        <tr><td><kbd>V</kbd> <kbd>y</kbd> <kbd>p</kbd></td><td>pick lines, yank them, put them in the prompt</td></tr>
+        <tr><td><kbd>V</kbd> <kbd>:</kbd></td><td>pick lines, then say something about them to the agent</td></tr>
         <tr><td><kbd>]w</kbd></td><td>to the next agent that needs you</td></tr>
         <tr><td><kbd>:detach</kbd></td><td>leave; the agents keep running</td></tr>
       </table>

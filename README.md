@@ -41,12 +41,13 @@ Then, for each agent you use:
 
 Codex asks you once to trust the new hooks.
 
-Linux and macOS. Or `cargo install --locked --path .` in a clone.
+Linux and macOS. Or with cargo:
+`cargo install --locked --git https://github.com/amirbilu/vilu`
 
 <details>
 <summary>Options, macOS, uninstalling</summary>
 
-- `VILU_INSTALL_DIR` (default `~/.local/bin`), `VILU_VERSION=v0.7.0`,
+- `VILU_INSTALL_DIR` (default `~/.local/bin`), `VILU_VERSION=v0.7.2`,
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
   Option keys.
@@ -76,7 +77,7 @@ Agents can be driven from a script, or from another agent:
 ```sh
 vilu tab new Codex ~/api                           # prints the new tab's number
 vilu tab send 2 "Review the uncommitted changes"   # tab 2, or its folder's name
-vilu tab wait 2    # until it's done, then its last message; exits 2 if it needs you
+vilu tab wait 2    # until it's done, then a line of what it said; exits 2 if it needs you
 vilu tab close 2   # -f if something still runs there
 ```
 
@@ -89,7 +90,7 @@ Anything running as you can do this, as with `tmux send-keys`.
 | `Ctrl-w h` `l` `w`         | switch window                                |
 | `Ctrl-w .`                 | send `Ctrl-w` to the program                 |
 | `gt` `gT` `3gt`            | tabs                                         |
-| `Ctrl-w gt` `gT` `:`       | tabs and commands while typing to the agent  |
+| `Ctrl-w gt` `gT` `3gt` `:` | tabs and commands while typing to the agent  |
 | `]w` `[w`                  | next, previous tab that needs you            |
 | `]c` `[c`                  | next, previous change                        |
 | `V` `y` `yy` `p`           | pick lines, yank, put in the prompt          |
@@ -104,8 +105,12 @@ Anything running as you can do this, as with `tmux send-keys`.
 | `:qa` `:qa!`               | close everything                             |
 | `:help`                    | all of this, inside vilu                     |
 
-Plus the usual motions, counts, `/` search, and `Tab` completion. `Esc` goes
-to the agent.
+Plus vim's keys for reading: `hjkl`, `gg` `G`, `Ctrl-d` `Ctrl-u` `Ctrl-f`
+`Ctrl-b`, `{` `}`, `H` `M` `L`, `zz` `zt` `zb`, `/` `?` `n` `N` `*` `#`,
+counts, and `Tab` completion. `Esc` goes to the agent.
+
+vilu is for reading and pointing, not editing: no operators, no text
+objects, no splits.
 
 ## Config
 
@@ -136,7 +141,7 @@ Mine = "my-agent --fast"
 
 [ratatui](https://ratatui.rs), [alacritty_terminal](https://crates.io/crates/alacritty_terminal),
 [syntect](https://crates.io/crates/syntect) and [notify](https://crates.io/crates/notify).
-Inspired by [herdr](https://github.com/ogulcancelik/herdr).
+Inspired by [herdr](https://github.com/herdrdev/herdr).
 
 ## License
 
