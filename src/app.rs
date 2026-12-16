@@ -1716,12 +1716,15 @@ impl App {
             }
             "changes" => {
                 let name = rest.trim();
-                match name.is_empty() || git::is_commit(&here, name) {
+                match name.is_empty() || name == "pr" || git::is_commit(&here, name) {
                     true => {
                         if let Some(tab) =
                             self.tabs.iter_mut().find(|tab| Some(tab.id) == shown_tab)
                         {
-                            tab.against = (!name.is_empty()).then(|| name.to_string());
+                            // `pr` is what it shows by itself: since the
+                            // branch left the main one.
+                            let chosen = !name.is_empty() && name != "pr";
+                            tab.against = chosen.then(|| name.to_string());
                             tab.stale = true;
                         }
                         self.show_in_side(client, Side::Changes);
@@ -2793,8 +2796,17 @@ mod tests {
         command(&mut app, 0, "changes HEAD");
         assert_eq!(app.tabs[0].against.as_deref(), Some("HEAD"));
         assert_eq!(view(&app, 0).side, Side::Changes);
-        command(&mut app, 0, "changes");
-        assert_eq!(app.tabs[0].against, None);
+        // A branch and `...`: since this one left it, as in git diff.
+        command(&mut app, 0, "changes HEAD...");
+        assert_eq!(app.tabs[0].against.as_deref(), Some("HEAD..."));
+        assert_eq!(view(&app, 0).message, None);
+        // What it shows by itself, and by the name of what that is.
+        for back in ["changes", "changes pr"] {
+            command(&mut app, 0, "changes HEAD");
+            command(&mut app, 0, back);
+            assert_eq!(app.tabs[0].against, None);
+            assert_eq!(view(&app, 0).message, None);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

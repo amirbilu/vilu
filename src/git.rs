@@ -12,8 +12,9 @@ pub struct Git {
     pub branch: String,
     /// The repository's top directory.
     pub root: PathBuf,
-    /// The main branch that `files` are compared with, when there is one, or
-    /// the commit chosen in its place.
+    /// What `files` are compared with, by name, when that is not the last
+    /// commit itself: the main branch this one left, as a pull request is
+    /// read, or the commit or branch chosen in its place.
     pub base: Option<String>,
     /// The commit that `files` are compared with: where the branch left the
     /// main branch, or else the last commit. `None` before the first commit.
@@ -31,9 +32,15 @@ pub struct Change {
     pub path: String,
 }
 
+/// What follows a branch's name to compare with where this one left it,
+/// and not with the branch as it is now: as in `git diff main...`.
+pub const SINCE: &str = "...";
+
 /// Whether `name` is a commit in the repository at `root`, by any name git
-/// has for one: `HEAD~1`, a branch, a tag, a hash.
+/// has for one: `HEAD~1`, a branch, a tag, a hash; or one of those and
+/// `...`.
 pub fn is_commit(root: &Path, name: &str) -> bool {
+    let name = name.strip_suffix(SINCE).unwrap_or(name);
     let mut command = Command::new("git");
     command.arg("-C").arg(root);
     command.args(["rev-parse", "--verify", "--quiet"]);
@@ -106,22 +113,60 @@ pub fn probe(dir: &Path, chosen: Option<&str>) -> Option<Git> {
     let project = root.file_name()?.to_string_lossy().into_owned();
     let branch = branch(&git(&["status", "--porcelain=v2", "--branch"])?);
 
-    // Compare with the commit where this branch left master (or main). With
-    // no such branch the last commit stands in, and before the first commit,
-    // nothing at all.
-    let fork = ["master", "main"].into_iter().find_map(|base| {
-        let fork = git(&["merge-base", "HEAD", &format!("refs/heads/{base}")])?;
-        Some((base.to_string(), fork.trim().to_string()))
-    });
+    // Compare with the commit where this branch left the main one, as a
+    // pull request is read: the remote's default branch, or master or main,
+    // there or here. Of those, the one left last: a main branch here is
+    // often behind the one this branch was made from. With no such branch
+    // the last commit stands in, and before the first commit, nothing.
+    let trimmed = |text: String| text.trim().to_string();
+    let default = git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).map(trimmed);
+    let mains = [
+        "refs/remotes/origin/master",
+        "refs/remotes/origin/main",
+        "refs/heads/master",
+        "refs/heads/main",
+    ];
+    let left = |base: &str| {
+        let fork = trimmed(git(&["merge-base", "HEAD", base])?);
+        let since = trimmed(git(&["rev-list", "--count", &format!("{fork}..HEAD")])?);
+        Some((since.parse::<usize>().ok()?, fork))
+    };
+    let fork = default
+        .iter()
+        .map(String::as_str)
+        .chain(mains)
+        .filter_map(|base| left(base).map(|(since, fork)| (since, base, fork)))
+        .min_by_key(|(since, ..)| *since)
+        .map(|(_, base, fork)| {
+            let name = base.strip_prefix("refs/remotes/").unwrap_or(base);
+            let name = name.strip_prefix("refs/heads/").unwrap_or(name);
+            (name.to_string(), fork)
+        });
+    // A commit chosen is compared with as it is; a branch and `...`, with
+    // where this one left it.
     let chosen = chosen.filter(|name| is_commit(&root, name));
-    let fork = match chosen {
-        Some(name) => Some((name.to_string(), name.to_string())),
+    let fork = match chosen.map(|name| (name, name.strip_suffix(SINCE))) {
+        Some((_, Some(base))) => left(base).map(|(_, fork)| (base.to_string(), fork)),
+        Some((name, None)) => Some((name.to_string(), name.to_string())),
         None => fork,
     };
     let against = match &fork {
         Some((_, fork)) => Some(fork.clone()),
         None => git(&["rev-parse", "--verify", "--quiet", "HEAD"]).map(|_| "HEAD".to_string()),
     };
+    // Named only when it is not the last commit: then all there is to see
+    // is what is not committed.
+    let commit = |name: &str| {
+        git(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{name}^{{commit}}"),
+        ])
+    };
+    let base = fork
+        .filter(|(_, fork)| commit(fork) != commit("HEAD"))
+        .map(|(base, _)| base);
     let from = against.as_deref().unwrap_or("--cached");
     let tracked = git(&["diff", "--name-status", "--no-renames", from]);
     let untracked = git(&["ls-files", "--others", "--exclude-standard"]);
@@ -130,7 +175,7 @@ pub fn probe(dir: &Path, chosen: Option<&str>) -> Option<Git> {
         project,
         branch,
         root,
-        base: fork.map(|(base, _)| base),
+        base,
         against,
         files,
     })
@@ -261,6 +306,64 @@ mod tests {
             "diff --git a/x b/x\nnew file mode 100644\nBinary files /dev/null and b/x differ\n";
         assert_eq!(diff_body(binary), ["Binary files /dev/null and b/x differ"]);
         assert_eq!(diff_body(""), ["No differences."]);
+    }
+
+    #[test]
+    fn changes_are_since_the_branch_left_the_main_one_as_a_pull_request_is_read() {
+        let root = std::env::temp_dir().join(format!("vilu-git-since-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        };
+        let write = |name: &str| std::fs::write(root.join(name), name).unwrap();
+        let commit = |name: &str| {
+            write(name);
+            git(&["add", name]);
+            git(&["commit", "-q", "-m", name]);
+        };
+        let files = |chosen: Option<&str>| {
+            let git = probe(&root, chosen).unwrap();
+            let paths: Vec<String> = git.files.into_iter().map(|file| file.path).collect();
+            (git.base, paths.join(" "))
+        };
+        git(&["init", "-q", "-b", "main"]);
+        commit("first");
+        // On the main branch, only what is not committed, and no name.
+        write("loose");
+        assert_eq!(files(None), (None, "loose".into()));
+        std::fs::remove_file(root.join("loose")).unwrap();
+        // The remote's main branch has gone on; the one here is behind it,
+        // as when it is never pulled. A branch is made from the remote's.
+        commit("theirs");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        git(&["branch", "-f", "main", "HEAD~1"]);
+        commit("mine");
+        write("loose");
+        // What the pull request has: not what others did before it.
+        assert_eq!(
+            files(None),
+            (Some("origin/main".into()), "loose mine".into())
+        );
+        // A branch and `...`: since this one left it. A commit: as it is.
+        assert_eq!(
+            files(Some("main...")),
+            (Some("main".into()), "loose mine theirs".into())
+        );
+        assert_eq!(files(Some("HEAD")), (None, "loose".into()));
+        assert_eq!(
+            files(Some("HEAD~1")),
+            (Some("HEAD~1".into()), "loose mine".into())
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

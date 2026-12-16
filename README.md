@@ -15,8 +15,9 @@ already know.
   elsewhere. `]w` takes you there.
 - **See what they're doing.** `:agents` shows them all at a glance: running
   `cargo test`, editing `src/app.rs`, waiting on you.
-- **Read the change as it's made.** Live side-by-side diffs, highlighted,
-  next to the agent writing them.
+- **Read the change as it's made.** Live side-by-side diffs, highlighted.
+- **Read the pull request before it is one.** `:changes` lists everything
+  since the branch left `main`, committed or not.
 - **Point, then ask.** Pick lines of a diff with `V`, type `:` and what you
   think of them, and the agent gets the lines and your words while you keep
   reading. `y` `p` drops `src/app.rs:3-5` into its prompt instead.
@@ -97,7 +98,8 @@ Anything running as you can do this, as with `tmux send-keys`.
 | `:tabnew [Agent] [dir]`    | new tab                                      |
 | `:worktree branch [Agent]` | new tab in a git worktree                    |
 | `:agents`                  | every agent, and the ones installed          |
-| `:files` `:changes [rev]`  | side column                                  |
+| `:files` `:changes`        | side column: files, or the branch's changes  |
+| `:changes rev`             | compare with a commit; `main...` as in git   |
 | `:q` `:q!` `:detach`       | close; force; leave                          |
 | `:qa` `:qa!`               | close everything                             |
 | `:help`                    | all of this, inside vilu                     |

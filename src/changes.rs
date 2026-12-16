@@ -52,11 +52,17 @@ impl Changes {
         [format!("{} ", file.status), icon, name.to_string(), folder]
     }
 
-    /// The project's folder name; the branch is in the statusline.
+    /// The project's folder name, and what its files are compared with
+    /// when that is more than the last commit; the branch is in the
+    /// statusline.
     fn heading(&self) -> String {
-        self.git
-            .as_ref()
-            .map_or_else(|| "changes".into(), |git| git.project.clone())
+        match &self.git {
+            None => "changes".into(),
+            Some(git) => match &git.base {
+                Some(base) => format!("{} since {base}", git.project),
+                None => git.project.clone(),
+            },
+        }
     }
 
     pub fn line_text(&self, row: usize) -> String {
@@ -147,6 +153,8 @@ mod tests {
         assert_eq!(changes.line_text(1), "none");
         changes.git.as_mut().unwrap().files = vec![change('M', "src/app.rs"), change('?', "notes")];
         assert_eq!(changes.line_count(), 3);
+        assert_eq!(changes.line_text(0), "project since master");
+        changes.git.as_mut().unwrap().base = None;
         assert_eq!(changes.line_text(0), "project");
         let area = Rect::new(0, 0, 40, 1);
         let mut buf = Buffer::empty(area);

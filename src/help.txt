@@ -40,7 +40,10 @@ COMMANDS
   :tabnew [Agent] [dir]       new tab, starting Agent
   :worktree branch [Agent]    new tab in a git worktree on branch
   :agents                     every agent, and those to start
-  :files  :changes [rev]      what the side column shows
+  :files  :changes            what the side column shows: the files, or
+                              what changed since the branch left main
+  :changes rev                changes since a commit; main... since the
+                              branch left main, as in git diff
   :42                         go to line 42
   :tabn  :tabp  :tabc         next, previous tab; close the tab
   :q  :q!                     close; stop what runs in the tab
