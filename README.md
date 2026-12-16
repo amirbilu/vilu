@@ -82,12 +82,14 @@ Anything running as you can do this, as with `tmux send-keys`.
 | Key                        | Does                                         |
 | -------------------------- | -------------------------------------------- |
 | `Ctrl-w N`, `i`            | NORMAL mode; back to typing                  |
+| `Ctrl-\ Ctrl-n`            | NORMAL mode, as in Neovim                    |
 | `Ctrl-w h` `l` `w`         | switch window                                |
 | `Ctrl-w .`                 | send `Ctrl-w` to the program                 |
 | `gt` `gT` `3gt`            | tabs                                         |
+| `Ctrl-w gt` `gT` `:`       | tabs and commands while typing to the agent  |
 | `]w` `[w`                  | next, previous tab that needs you            |
 | `]c` `[c`                  | next, previous change                        |
-| `V` `y` `p`                | pick lines, yank, put in the prompt          |
+| `V` `y` `yy` `p`           | pick lines, yank, put in the prompt          |
 | `Enter` `-` `Ctrl-o`       | open; up a folder; back to the program       |
 | `:tabnew [Agent] [dir]`    | new tab                                      |
 | `:worktree branch [Agent]` | new tab in a git worktree                    |

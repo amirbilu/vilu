@@ -18,6 +18,15 @@ pub enum Motion {
     Scroll(isize),
     /// `w`, `b` or `e`: to the next word, back to one, to the end of one.
     Word(char),
+    /// `}` or `{`: to the next empty row, or the one before.
+    Paragraph(bool),
+    /// `H`, `M` or `L`: to the first, middle or last row in the window.
+    Screen(char),
+    /// `zt`, `zz` or `zb`: the text moved so the cursor's row is first, in
+    /// the middle or last.
+    Place(char),
+    /// `^`: to the first of the row that is not blank.
+    FirstNonBlank,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -55,6 +64,41 @@ impl Window {
                 self.row = self.row.saturating_add_signed(rows).min(last_row);
             }
             Motion::Word(kind) => (self.row, self.col) = word(buffer, (self.row, self.col), kind),
+            Motion::Paragraph(forward) => {
+                let blank = |row: usize| buffer.line_text(row).trim().is_empty();
+                let step = |row: usize| match forward {
+                    true => (row < last_row).then(|| row + 1),
+                    false => row.checked_sub(1),
+                };
+                // Off the empty rows it is on, then to the next one.
+                let mut row = self.row;
+                for wanted in [true, false] {
+                    while blank(row) == wanted {
+                        let Some(next) = step(row) else { break };
+                        row = next;
+                    }
+                }
+                (self.row, self.col) = (row, 0);
+            }
+            Motion::Screen(place) => {
+                let bottom = (self.top + below).min(last_row);
+                self.row = match place {
+                    'H' => self.top,
+                    'L' => bottom,
+                    _ => self.top + (bottom - self.top.min(bottom)) / 2,
+                };
+            }
+            Motion::Place(place) => {
+                self.top = match place {
+                    't' => self.row,
+                    'b' => self.row.saturating_sub(below),
+                    _ => self.row.saturating_sub(below / 2),
+                };
+            }
+            Motion::FirstNonBlank => {
+                let text = buffer.line_text(self.row);
+                self.col = text.chars().take_while(|c| c.is_whitespace()).count();
+            }
         }
         self.sync(buffer);
     }

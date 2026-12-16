@@ -105,12 +105,15 @@ pub fn tab(args: &[String]) -> Result {
         }
         (Some("wait"), Some(tab)) => wait(tab),
         (Some("new"), _) => {
-            // `[Agent] [dir]`: an agent's name starts with a capital.
+            // `[Agent] [dir]`: an agent's name starts with a capital, or
+            // is a known one's where no folder has that name.
             let rest = &args[1..];
+            let agent = |first: &String| {
+                first.starts_with(|c: char| c.is_ascii_uppercase())
+                    || (crate::agents::named(first).is_some() && !Path::new(first).is_dir())
+            };
             let (agent, dir) = match rest.first() {
-                Some(first) if first.starts_with(|c: char| c.is_ascii_uppercase()) => {
-                    (first.clone(), rest.get(1))
-                }
+                Some(first) if agent(first) => (first.clone(), rest.get(1)),
                 _ => (String::new(), rest.first()),
             };
             let here = env::current_dir()?;

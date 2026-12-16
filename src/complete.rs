@@ -17,6 +17,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("quit", "close the side, file or tab"),
     ("tabclose", "close the tab"),
     ("tabnew", "a new tab, with an agent"),
+    ("tabnext", "the next tab"),
+    ("tabprevious", "the tab before"),
     ("worktree", "a new tab on a branch of its own"),
 ];
 
@@ -118,7 +120,10 @@ mod tests {
 
     #[test]
     fn commands_complete_at_the_start_and_agents_after_tabnew() {
-        assert_eq!(words(":tab"), ["tabclose", "tabnew"]);
+        assert_eq!(
+            words(":tab"),
+            ["tabclose", "tabnew", "tabnext", "tabprevious"]
+        );
         assert_eq!(words(":r"), ["Review"]);
         assert_eq!(words(":").len(), COMMANDS.len() + 1);
         assert_eq!(words(":tabnew "), ["Claude", "Codex"]);

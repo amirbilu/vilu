@@ -341,6 +341,10 @@ pub struct App {
     register: String,
     /// What was last searched for, also one for every client.
     search: String,
+    /// It was asked for with `?`: `n` goes back, and `N` on.
+    search_back: bool,
+    /// It was asked for with `*` or `#`: a word, not part of a longer one.
+    search_word: bool,
     /// The keys, and text for the program by name.
     pub config: Config,
     /// What is wrong with the config file, said to every client until it
@@ -363,6 +367,8 @@ impl App {
             agent,
             register: String::new(),
             search: String::new(),
+            search_back: false,
+            search_word: false,
             config: Config::default(),
             config_error: None,
         }
@@ -739,7 +745,14 @@ impl App {
             true => &self.config.terminal,
             false => &self.config.normal,
         };
-        if let Some(bind) = map.get(&view.pending).cloned() {
+        // Keys that are bound and also start a longer binding, as `y` and
+        // `yy`: at once while lines are picked, else they wait for the rest.
+        let longer = |pending: &Vec<KeyEvent>| {
+            map.keys()
+                .any(|keys| keys.len() > pending.len() && keys.starts_with(pending))
+        };
+        let waits = view.visual.is_none() && longer(&view.pending);
+        if let Some(bind) = map.get(&view.pending).filter(|_| !waits).cloned() {
             view.pending.clear();
             view.message = None;
             let count = std::mem::take(&mut view.count);
@@ -749,12 +762,16 @@ impl App {
             };
         }
         if !map.keys().any(|keys| keys.starts_with(&view.pending)) {
-            // Keys that lead to nothing are dropped, but for one typed to
-            // the program, which is the program's.
-            let alone = view.pending.len() == 1;
-            view.pending.clear();
+            // Keys that lead to nothing are dropped, but for those typed to
+            // the program, which are the program's: one key, or what began
+            // with a key other than the window key, as Ctrl-\ does.
+            let mut keys = std::mem::take(&mut view.pending);
             view.count = 0;
-            if typing && alone {
+            if typing && (keys.len() == 1 || keys[0] != self.config.window_key) {
+                keys.pop();
+                for key in keys {
+                    self.send_key(client, key);
+                }
                 return self.send_key(client, pressed);
             }
         }
@@ -792,7 +809,26 @@ impl App {
             Bottom => return self.motion(client, Motion::Row(usize::MAX)),
             HalfPageDown => return self.motion(client, Motion::Scroll(half)),
             HalfPageUp => return self.motion(client, Motion::Scroll(-half)),
-            NextChange | PrevChange => return self.hunk(client, act == NextChange),
+            // As vim's: a page, less two rows to keep your place by.
+            PageDown | PageUp => {
+                let page = (half * 2 - 2).max(1);
+                let by = if act == PageDown { page } else { -page };
+                return self.repeat(times, |app| app.motion(client, Motion::Scroll(by)));
+            }
+            ParagraphNext | ParagraphBack => {
+                let motion = Motion::Paragraph(act == ParagraphNext);
+                return self.repeat(times, |app| app.motion(client, motion));
+            }
+            ScreenTop => return self.motion(client, Motion::Screen('H')),
+            ScreenMiddle => return self.motion(client, Motion::Screen('M')),
+            ScreenBottom => return self.motion(client, Motion::Screen('L')),
+            ScrollTop => return self.motion(client, Motion::Place('t')),
+            ScrollCenter => return self.motion(client, Motion::Place('z')),
+            ScrollBottom => return self.motion(client, Motion::Place('b')),
+            FirstNonBlank => return self.across(client, '^'),
+            NextChange | PrevChange => {
+                return self.repeat(times, |app| app.hunk(client, act == NextChange));
+            }
             // With a count, the tab with that number.
             NextTab if count > 0 => {
                 let id = self.tabs.get(count - 1).map(|tab| tab.id);
@@ -823,8 +859,10 @@ impl App {
                 };
                 return self.act(client, to, count);
             }
-            // As vim closes the window the cursor is in.
+            // As vim closes the window the cursor is in: the side column,
+            // or a file or diff.
             CloseSide if view.focus == SIDE => self.open_side(client, false),
+            CloseSide if view.shown.is_some() => self.back(client),
             CloseSide => {}
             Detach => return Action::Detach,
             LeaveTyping => {
@@ -850,10 +888,35 @@ impl App {
             SelectLines => {}
             Cancel => view.visual = None,
             Yank => self.yank(client),
+            // The rows from the cursor's on are picked, and yanked.
+            YankLine if view.focus == MAIN && (view.shown.is_some() || view.tab.is_some()) => {
+                let window = &mut view.windows[MAIN];
+                let from = window.row;
+                view.visual = Some(from);
+                self.motion(client, Motion::Down(times - 1));
+                self.yank(client);
+                if let Some(view) = self.views.get_mut(&client) {
+                    view.windows[MAIN].row = from;
+                }
+            }
+            YankLine => {}
             Put => self.put(client),
             Command => view.command = Some(":".into()),
             Search => view.command = Some("/".into()),
-            SearchNext | SearchPrev => self.find(client, act == SearchNext),
+            SearchBack => view.command = Some("?".into()),
+            SearchWord | SearchWordBack => {
+                if let Some(word) = self.word_under_cursor(client) {
+                    self.search = word;
+                    self.search_word = true;
+                    self.search_back = act == SearchWordBack;
+                    self.find(client, true);
+                }
+            }
+            SearchNext | SearchPrev => {
+                for _ in 0..times {
+                    self.find(client, act == SearchNext);
+                }
+            }
             Redraw => return Action::Refresh,
             NextWaiting | PrevWaiting => return self.next_waiting(client, act == NextWaiting),
         }
@@ -874,9 +937,9 @@ impl App {
         let row = view.windows[MAIN].row;
         let last = terminal.line_count().saturating_sub(1);
         match act {
-            Act::HalfPageDown | Act::HalfPageUp => {
+            Act::HalfPageDown | Act::HalfPageUp | Act::PageDown | Act::PageUp => {
                 let page = match act {
-                    Act::HalfPageDown => KeyCode::PageDown,
+                    Act::HalfPageDown | Act::PageDown => KeyCode::PageDown,
                     _ => KeyCode::PageUp,
                 };
                 for _ in 0..times {
@@ -974,7 +1037,7 @@ impl App {
             let by = match key {
                 'h' => -1,
                 'l' => 1,
-                '0' => isize::MIN,
+                '0' | '^' => isize::MIN,
                 _ => isize::MAX,
             };
             diff.slide(by, window.row, window.area.width);
@@ -984,6 +1047,7 @@ impl App {
             'h' => Motion::Left,
             'l' => Motion::Right,
             '0' => Motion::LineStart,
+            '^' => Motion::FirstNonBlank,
             _ => Motion::LineEnd,
         };
         self.motion(client, motion)
@@ -1335,6 +1399,14 @@ impl App {
                 }
             }
             KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => view.command = None,
+            // As on vim's command line: all that was typed taken back, or
+            // the last word of it.
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => command.truncate(1),
+            KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
+                let typed = command[1..].trim_end();
+                let word = typed.rfind(' ').map_or(0, |space| space + 1);
+                command.truncate(1 + word);
+            }
             // Other keys with Ctrl or Alt mean nothing here: not letters.
             KeyCode::Char(_)
                 if key
@@ -1351,11 +1423,13 @@ impl App {
                 let line = view.command.take().unwrap_or_default();
                 return match line.split_at(1) {
                     (":", line) => self.run(client, line),
-                    (_, pattern) => {
+                    (way, pattern) => {
                         // With nothing typed, the last search again.
                         if !pattern.is_empty() {
                             self.search = pattern.to_string();
+                            self.search_word = false;
                         }
+                        self.search_back = way == "?";
                         self.find(client, true);
                         Action::Redraw
                     }
@@ -1366,10 +1440,32 @@ impl App {
         Action::Redraw
     }
 
+    /// The word the cursor is on in the focused window, or the next one in
+    /// its row, as `*` takes it.
+    fn word_under_cursor(&self, client: usize) -> Option<String> {
+        let view = self.views.get(&client)?;
+        let tab = view
+            .tab
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let window = &view.windows[view.focus];
+        let text: Vec<char> = view
+            .buffer(tab, view.focus)?
+            .line_text(window.row)
+            .chars()
+            .collect();
+        let of_word = |c: &char| c.is_alphanumeric() || *c == '_';
+        let on = (window.col..text.len()).find(|&at| of_word(&text[at]))?;
+        let start = (0..=on).rev().take_while(|&at| of_word(&text[at])).last()?;
+        let word: String = text[start..].iter().take_while(|c| of_word(c)).collect();
+        Some(word)
+    }
+
     /// Go to the next row of the focused window that has what was last
-    /// searched for, or the one before, round the ends. Capitals in it must
-    /// match; without any, either case does.
-    fn find(&mut self, client: usize, forward: bool) {
+    /// searched for, or the one before, round the ends: on, as `n` goes, is
+    /// back after `?`. Capitals in it must match; without any, either case
+    /// does.
+    fn find(&mut self, client: usize, on: bool) {
+        let (forward, word) = (on != self.search_back, self.search_word);
         let pattern = &self.search;
         let Some(view) = self.views.get_mut(&client) else {
             return;
@@ -1390,7 +1486,12 @@ impl App {
             }) % rows;
             let text = buffer.search_text(at);
             let text = if fold { text.to_lowercase() } else { text };
-            let byte = text.find(pattern.as_str())?;
+            let of_word = |c: char| c.is_alphanumeric() || c == '_';
+            let (byte, _) = text.match_indices(pattern.as_str()).find(|(byte, found)| {
+                let before = text[..*byte].chars().next_back();
+                let after = text[byte + found.len()..].chars().next();
+                !word || !(before.is_some_and(of_word) || after.is_some_and(of_word))
+            })?;
             Some((at, text[..byte].chars().count()))
         });
         let focus = view.focus;
@@ -1449,16 +1550,25 @@ impl App {
             }
             // As vim closes the window the cursor is in: the side column,
             // a file or diff, or the tab, but not an agent at work in it.
-            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" if in_side => {
+            "tabn" | "tabnext" => return self.step(client, 1),
+            "tabp" | "tabprevious" | "tabN" | "tabNext" => return self.step(client, -1),
+            "noh" | "nohlsearch" => None,
+            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" | "clo" | "close"
+                if in_side =>
+            {
                 self.open_side(client, false);
                 None
             }
-            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" if reading => {
+            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" | "clo" | "close"
+                if reading =>
+            {
                 self.back(client);
                 None
             }
-            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" | "tabclose"
-            | "tabclose!" => {
+            // As vim's E444: the tab's own window is closed with the tab.
+            "clo" | "close" => Some("Cannot close last window".to_string()),
+            "q" | "q!" | "quit" | "quit!" | "wq" | "wq!" | "x" | "x!" | "tabc" | "tabc!"
+            | "tabclose" | "tabclose!" => {
                 let busy = shown_tab
                     .and_then(|id| self.tab(id))
                     .is_some_and(|tab| tab.terminal.busy());
@@ -1487,7 +1597,7 @@ impl App {
                 }
                 None
             }
-            "agents" => {
+            "agents" | "tabs" | "ls" => {
                 let starts = agents::installed(&self.config.agents);
                 if let Some(view) = self.views.get_mut(&client) {
                     let agents = Agents::of(&self.tabs, Some(starts));
@@ -1538,8 +1648,10 @@ impl App {
                 let rest = rest.trim();
                 let (first, after) = rest.split_once(' ').unwrap_or((rest, ""));
                 // An agent's name starts with a capital, as a command of
-                // your own does; a folder may too.
-                let capital = first.starts_with(|c: char| c.is_ascii_uppercase());
+                // your own does; a folder may too. Without one it is still
+                // the agent, where no folder has that name.
+                let capital = first.starts_with(|c: char| c.is_ascii_uppercase())
+                    || (agents::named(first).is_some() && !folder(&here, first).is_dir());
                 let (command, dir) = match self.agent_named(if capital { first } else { "" }) {
                     Ok(Some(command)) => (Ok(Some(command)), after.trim()),
                     Err(err) if !folder(&here, rest).is_dir() => (Err(err), ""),
@@ -1650,6 +1762,8 @@ impl App {
         if name.is_empty() {
             return Ok(None);
         }
+        // As typed, or a known one's name in small letters.
+        let name = agents::named(name).unwrap_or(name);
         let installed = agents::installed(&self.config.agents);
         if let Some(start) = installed.into_iter().find(|(known, _)| known == name) {
             return Ok(Some(start));
@@ -2284,9 +2398,17 @@ mod tests {
         let mut app = app();
         attach(&mut app, 0);
         keys(&mut app, 0, "^N:ta");
-        press(&mut app, 0, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        press(&mut app, 0, KeyCode::Char('r'), KeyModifiers::CONTROL);
         press(&mut app, 0, KeyCode::Char('x'), KeyModifiers::ALT);
         assert_eq!(view(&app, 0).command.as_deref(), Some(":ta"));
+        // As vim's: Ctrl-w takes back a word, Ctrl-u all of it.
+        keys(&mut app, 0, "bnew some where");
+        press(&mut app, 0, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(view(&app, 0).command.as_deref(), Some(":tabnew some "));
+        press(&mut app, 0, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(view(&app, 0).command.as_deref(), Some(":tabnew "));
+        press(&mut app, 0, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(view(&app, 0).command.as_deref(), Some(":"));
         press(&mut app, 0, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(view(&app, 0).command, None);
         // :detach leaves the agents running; :q and its kin close the tab,
@@ -2632,6 +2754,170 @@ mod tests {
         press(&mut app, 0, KeyCode::Backspace, KeyModifiers::NONE);
         assert_eq!(view(&app, 0).command, None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tabs_and_the_command_line_are_reached_while_typing_as_in_vim() {
+        let mut app = app();
+        attach(&mut app, 0);
+        keys(&mut app, 0, "^:tabnew\n");
+        let (first, second) = (app.tabs[0].id, app.tabs[1].id);
+        assert!(view(&app, 0).typing());
+        // Ctrl-w gt and gT, and the `t` is not the program's.
+        keys(&mut app, 0, "^gt");
+        assert_eq!(shown(&app, 0), Some(first));
+        assert!(view(&app, 0).typing());
+        keys(&mut app, 0, "^gT");
+        assert_eq!(shown(&app, 0), Some(second));
+        // Ctrl-w : takes a command, and leaves you typing.
+        keys(&mut app, 0, "^:");
+        assert_eq!(view(&app, 0).command.as_deref(), Some(":"));
+        keys(&mut app, 0, "tabp\n");
+        assert_eq!(shown(&app, 0), Some(first));
+        assert!(view(&app, 0).typing());
+        keys(&mut app, 0, "^:tabn\n");
+        assert_eq!(shown(&app, 0), Some(second));
+        // Ctrl-\ Ctrl-n, which a terminal sends as Ctrl-4, as Ctrl-w N.
+        press(&mut app, 0, KeyCode::Char('4'), KeyModifiers::CONTROL);
+        assert!(view(&app, 0).typing());
+        press(&mut app, 0, KeyCode::Char('n'), KeyModifiers::CONTROL);
+        assert!(!view(&app, 0).typing());
+        // Ctrl-\ and another key are the program's, both.
+        keys(&mut app, 0, "i");
+        press(&mut app, 0, KeyCode::Char('4'), KeyModifiers::CONTROL);
+        keys(&mut app, 0, "x");
+        assert!(view(&app, 0).typing() && view(&app, 0).pending.is_empty());
+        // :tabc closes the tab, and an agent is named in small letters too.
+        keys(&mut app, 0, "^N");
+        command(&mut app, 0, "tabc");
+        assert_eq!(app.tabs.len(), 1);
+        command(&mut app, 0, "tabnew claude");
+        let said = view(&app, 0).message.clone().unwrap_or_default();
+        assert!(!said.contains("no such folder"), "{said}");
+    }
+
+    #[test]
+    fn the_keys_for_reading_move_as_in_vim() {
+        let root = fixture("app-reading");
+        let lines: Vec<String> = (1..=100)
+            .map(|n| match n % 10 {
+                0 => String::new(),
+                _ => format!("    line {n} word_{}", n % 20),
+            })
+            .collect();
+        std::fs::write(root.join("long.txt"), lines.join("\n")).unwrap();
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^lG\n");
+        let at = |app: &App| {
+            let window = view(app, 0).windows[MAIN];
+            (window.row, window.col, window.top)
+        };
+        let height = view(&app, 0).windows[MAIN].area.height as usize;
+        let ctrl = |app: &mut App, c| press(app, 0, KeyCode::Char(c), KeyModifiers::CONTROL);
+        // A page down and up, less two rows.
+        ctrl(&mut app, 'f');
+        assert_eq!(at(&app), (height - 2, 0, height - 2));
+        press(&mut app, 0, KeyCode::PageDown, KeyModifiers::NONE);
+        assert_eq!(at(&app).0, 2 * (height - 2));
+        ctrl(&mut app, 'b');
+        press(&mut app, 0, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!(at(&app), (0, 0, 0));
+        // The window's last, first and middle rows.
+        keys(&mut app, 0, "L");
+        assert_eq!(at(&app).0, height - 1);
+        keys(&mut app, 0, "M");
+        assert_eq!(at(&app).0, (height - 1) / 2);
+        keys(&mut app, 0, "H");
+        assert_eq!(at(&app).0, 0);
+        // The row put first, in the middle, last.
+        keys(&mut app, 0, "50Gzt");
+        assert_eq!(at(&app), (49, 0, 49));
+        keys(&mut app, 0, "zz");
+        assert_eq!(at(&app).2, 49 - (height - 1) / 2);
+        keys(&mut app, 0, "zb");
+        assert_eq!(at(&app).2, 50 - height);
+        // To the empty rows, which are every tenth.
+        keys(&mut app, 0, "gg}");
+        assert_eq!(at(&app).0, 9);
+        keys(&mut app, 0, "2}");
+        assert_eq!(at(&app).0, 29);
+        keys(&mut app, 0, "{");
+        assert_eq!(at(&app).0, 19);
+        // The first of a row that is not blank; Home and End.
+        keys(&mut app, 0, "gg$");
+        press(&mut app, 0, KeyCode::Char('^'), KeyModifiers::NONE);
+        assert_eq!(at(&app).1, 4);
+        press(&mut app, 0, KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(at(&app).1, "    line 1 word_1".len() - 1);
+        press(&mut app, 0, KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(at(&app).1, 0);
+        // The word under the cursor, on and back; ? back, and n with it.
+        // word_5 is in every twentieth row from the 5th; word_1 is a word
+        // in the 21st, and only part of one in the 11th.
+        keys(&mut app, 0, "5Gwww*");
+        assert_eq!(app.search, "word_5");
+        assert_eq!(at(&app).0, 24);
+        keys(&mut app, 0, "#");
+        assert_eq!(at(&app).0, 4);
+        keys(&mut app, 0, "gg0www*");
+        assert_eq!(at(&app).0, 20);
+        keys(&mut app, 0, "?line 9\n");
+        assert_eq!(at(&app).0, 8);
+        keys(&mut app, 0, "n");
+        assert_eq!(at(&app).0, 98);
+        keys(&mut app, 0, "N2N");
+        assert_eq!(at(&app).0, 91);
+        // Ctrl-w c closes what is read, as :q does.
+        keys(&mut app, 0, "^c");
+        assert!(view(&app, 0).shown.is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn yy_yanks_the_line_and_y_alone_waits_for_it() {
+        let root = fixture("app-yy");
+        let lines: Vec<String> = (1..=9).map(|n| format!("line {n}")).collect();
+        std::fs::write(root.join("long.txt"), lines.join("\n")).unwrap();
+        let mut app = app_in(&root);
+        keys(&mut app, 0, "^lG\n");
+        keys(&mut app, 0, "jyy");
+        assert_eq!(app.register, "long.txt:2 ");
+        assert_eq!(view(&app, 0).message.as_deref(), Some("1 line yanked"));
+        // With a count, that many, and the cursor stays.
+        keys(&mut app, 0, "3yy");
+        assert_eq!(app.register, "long.txt:2-4 ");
+        assert_eq!(view(&app, 0).windows[MAIN].row, 1);
+        keys(&mut app, 0, "GY");
+        assert_eq!(app.register, "long.txt:9 ");
+        // `y` and a key that is not `y`: nothing, as there are no operators.
+        keys(&mut app, 0, "ggy");
+        assert_eq!(view(&app, 0).pending.len(), 1);
+        keys(&mut app, 0, "j");
+        assert_eq!(app.register, "long.txt:9 ");
+        assert_eq!(view(&app, 0).windows[MAIN].row, 0);
+        // Picking, `y` is at once.
+        keys(&mut app, 0, "Vjy");
+        assert_eq!(app.register, "long.txt:1-2 ");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_vim_hands_try_first_is_bound() {
+        let config = Config::default();
+        let bound =
+            |map: &config::Keymap, keys: &str| map.contains_key(&config::keys(keys).unwrap());
+        let normal = "h j k l w b e 0 ^ $ gg G <C-d> <C-u> <C-f> <C-b> <PageDown> <PageUp> \
+            <Home> <End> { } H M L zz zt zb / ? * # n N gt gT ]c [c i a I A V y yy Y p : \
+            <Esc> <CR> <C-o> <C-l> <C-w>h <C-w>l <C-w>w <C-w><C-w> <C-w><C-h> <C-w><C-l> \
+            <C-w>c <C-w>q";
+        for keys in normal.split_whitespace() {
+            assert!(bound(&config.normal, keys), "{keys} in Normal mode");
+        }
+        let terminal = "<C-w>N <C-\\><C-n> <C-w>gt <C-w>gT <C-w>: <C-w>h <C-w>l <C-w>w \
+            <C-w><C-w> <C-w><C-h> <C-w><C-l> <C-w>.";
+        for keys in terminal.split_whitespace() {
+            assert!(bound(&config.terminal, keys), "{keys} in TERMINAL mode");
+        }
     }
 
     #[test]

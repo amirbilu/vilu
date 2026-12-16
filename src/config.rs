@@ -26,6 +26,19 @@ pub enum Act {
     Bottom,
     HalfPageDown,
     HalfPageUp,
+    PageDown,
+    PageUp,
+    ParagraphNext,
+    ParagraphBack,
+    /// To the first, middle or last row in the window.
+    ScreenTop,
+    ScreenMiddle,
+    ScreenBottom,
+    /// The text moved so the cursor's row is first, in the middle or last.
+    ScrollTop,
+    ScrollCenter,
+    ScrollBottom,
+    FirstNonBlank,
     NextChange,
     PrevChange,
     NextTab,
@@ -47,9 +60,15 @@ pub enum Act {
     SelectLines,
     Cancel,
     Yank,
+    /// The cursor's line, or with a count that many.
+    YankLine,
     Put,
     Command,
     Search,
+    SearchBack,
+    /// For the word under the cursor.
+    SearchWord,
+    SearchWordBack,
     SearchNext,
     SearchPrev,
     Redraw,
@@ -216,13 +235,18 @@ fn bind(text: &str) -> Result<Bind, String> {
 }
 
 /// The key as it is compared with one written in the config: a character
-/// says by itself whether Shift was held.
+/// says by itself whether Shift was held, and Ctrl-\ arrives as Ctrl-4,
+/// which is the same byte.
 pub fn normal(key: KeyEvent) -> KeyEvent {
     let shift = match key.code {
         KeyCode::Char(_) => KeyModifiers::SHIFT,
         _ => KeyModifiers::NONE,
     };
-    KeyEvent::new(key.code, key.modifiers - shift)
+    let code = match key.code {
+        KeyCode::Char('4') if key.modifiers.contains(KeyModifiers::CONTROL) => KeyCode::Char('\\'),
+        code => code,
+    };
+    KeyEvent::new(code, key.modifiers - shift)
 }
 
 /// How vim's showcmd writes a key: `^W`, `g`.
@@ -264,6 +288,10 @@ pub fn keys(text: &str) -> Result<Vec<KeyEvent>, String> {
             ("down", ..) => plain(KeyCode::Down),
             ("left", ..) => plain(KeyCode::Left),
             ("right", ..) => plain(KeyCode::Right),
+            ("home", ..) => plain(KeyCode::Home),
+            ("end", ..) => plain(KeyCode::End),
+            ("pageup", ..) => plain(KeyCode::PageUp),
+            ("pagedown", ..) => plain(KeyCode::PageDown),
             ("lt", ..) => plain(KeyCode::Char('<')),
             _ => return Err(format!("<{name}> is not a key")),
         });

@@ -5,7 +5,7 @@ MODES
   NORMAL         read and move, as in vim
   VISUAL LINE    pick lines
 
-  Ctrl-w N       TERMINAL to NORMAL
+  Ctrl-w N       TERMINAL to NORMAL; so is Ctrl-\ Ctrl-n
   i  a           back to TERMINAL
   Ctrl-w .       a Ctrl-w for the program
   Esc            belongs to the program: it stops an agent
@@ -13,13 +13,16 @@ MODES
 WINDOWS AND TABS
   Ctrl-w h  l    to the window on the left, right
   Ctrl-w w       to the other window
-  Ctrl-w c       close the side column
+  Ctrl-w c       close the side column, or the file or diff
   gt  gT  3gt    next, previous, third tab
+  Ctrl-w gt  gT  the same from TERMINAL, and Ctrl-w : for a command
   ]w  [w         next, previous tab whose agent needs you
 
 MOVING
-  h j k l  w b e  0 $  gg G  42G  Ctrl-d Ctrl-u
-  /  n  N        search, next, previous
+  h j k l  w b e  0 ^ $  gg G  42G  { }  H M L
+  Ctrl-d Ctrl-u  Ctrl-f Ctrl-b  zt zz zb
+  /  ?  n  N     search on, back; next, previous
+  *  #           search for the word under the cursor
   ]c  [c         next, previous change
   Enter          open what is under the cursor
   -              up a folder
@@ -27,7 +30,7 @@ MOVING
 
 POINT, THEN ASK
   V              pick lines
-  y              yank them
+  y              yank them; yy or Y yanks the line, 3yy three
   p              put them in the agent's prompt
 
 COMMANDS
@@ -36,6 +39,7 @@ COMMANDS
   :agents                     every agent, and those to start
   :files  :changes [rev]      what the side column shows
   :42                         go to line 42
+  :tabn  :tabp  :tabc         next, previous tab; close the tab
   :q  :q!                     close; stop what runs in the tab
   :qa  :qa!                   close every tab; stop what runs in them
   :detach                     leave; the agents keep running

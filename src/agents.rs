@@ -35,6 +35,14 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("OpenCode", "opencode"),
 ];
 
+/// A known agent's name as it is written, however its capitals were typed.
+pub fn named(typed: &str) -> Option<&'static str> {
+    let known = KNOWN.iter().map(|(name, _)| *name);
+    known
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(typed))
+}
+
 /// The session an agent's hook speaks for, from the JSON it was given:
 /// the agent by its name in `KNOWN`, from its command. An id is typed to a
 /// shell to resume it, so only one of letters, digits, `-` and `_` is.
