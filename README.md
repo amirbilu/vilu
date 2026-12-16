@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" alt="The vilu logo" width="160"></p>
+<p align="center"><img src="assets/logo.svg" alt="vilu" width="300"></p>
 
 <p align="center"><b>A vim-inspired agent multiplexer.</b></p>
 
