@@ -11,7 +11,8 @@ already know.
 - **Every agent in its own tab.** Claude Code, Codex and OpenCode, each in its
   own interface. `:tabnew Claude` starts one.
 - **Know who needs you.** A tab turns amber the moment its agent finishes or
-  asks for permission. `]w` takes you there.
+  asks for permission, and your terminal rings once if you were looking
+  elsewhere. `]w` takes you there.
 - **See what they're doing.** `:agents` shows them all at a glance: running
   `cargo test`, editing `src/app.rs`, waiting on you.
 - **Read the change as it's made.** Live side-by-side diffs, highlighted,

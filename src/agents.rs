@@ -151,6 +151,9 @@ pub struct Agents {
     /// The agents there are to start, listed below the tabs; `None` lists
     /// none, as `vilu ls` does.
     starts: Option<Vec<Start>>,
+    /// Those of them whose hooks are not installed, and the word that
+    /// installs each one's.
+    lacking: Vec<(String, &'static str)>,
 }
 
 struct Row {
@@ -185,12 +188,28 @@ impl Agents {
         Agents {
             rows: rows.collect(),
             starts,
+            lacking: Vec::new(),
         }
+    }
+
+    /// The list, saying of these agents that their hooks are not installed.
+    pub fn lacking(mut self, lacking: Vec<(String, &'static str)>) -> Agents {
+        self.lacking = lacking;
+        self
     }
 
     /// The same list, with the tabs as they are now.
     pub fn again(&mut self, tabs: &[Tab]) {
-        *self = Agents::of(tabs, self.starts.take());
+        let lacking = std::mem::take(&mut self.lacking);
+        *self = Agents::of(tabs, self.starts.take()).lacking(lacking);
+    }
+
+    /// What a row says of its agent's hooks, if they are not installed.
+    fn note(&self, name: &str) -> String {
+        let lacking = self.lacking.iter().find(|(lacks, _)| lacks == name);
+        lacking.map_or(String::new(), |(_, word)| {
+            format!("   no hooks: vilu hooks install {word}")
+        })
     }
 
     /// The tab on a row, which follows the heading.
@@ -238,7 +257,7 @@ impl Agents {
             at => match starts.get(at.wrapping_sub(3)) {
                 Some((name, command)) => {
                     let width = starts.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
-                    format!("   {name:<width$}  {command}")
+                    format!("   {name:<width$}  {command}{}", self.note(name))
                 }
                 None => String::new(),
             },
@@ -267,10 +286,12 @@ impl Agents {
                 None => match self.start(at) {
                     Some(name) => {
                         let text = self.line_text(at);
-                        let (left, command) = text.split_at(3 + name.len());
+                        let (left, rest) = text.split_at(3 + name.len());
+                        let (command, note) = rest.split_at(rest.len() - self.note(name).len());
                         Line::from(vec![
                             Span::styled(left.to_string(), bold.fg(ACTIVE_TAB)),
                             Span::styled(command.to_string(), Style::new().fg(INACTIVE_TAB)),
+                            Span::styled(note.to_string(), Style::new().fg(CHANGES)),
                         ])
                     }
                     None => Line::styled(self.line_text(at), Style::new().fg(DIVIDER)),

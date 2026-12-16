@@ -16,7 +16,8 @@ WINDOWS AND TABS
   Ctrl-w c       close the side column, or the file or diff
   gt  gT  3gt    next, previous, third tab
   Ctrl-w gt  gT  the same from TERMINAL, and Ctrl-w : for a command
-  ]w  [w         next, previous tab whose agent needs you
+  ]w  [w         next, previous tab whose agent needs you: its tab is
+                 amber, and the terminal rings once when it turns
 
 MOVING
   h j k l  w b e  0 ^ $  gg G  42G  { }  H M L

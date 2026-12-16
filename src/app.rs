@@ -193,6 +193,9 @@ pub struct View {
     /// The names Tab goes through in the command, shown in a popup.
     pub completion: Option<Completion>,
     pub message: Option<String>,
+    /// The client's terminal has the focus, or does not say: only then is
+    /// what it shows seen.
+    pub focused: bool,
     /// The first key of two: `w` after Ctrl-w, `g`, `]`, `[`.
     pub pending: Vec<KeyEvent>,
     /// A number typed before a key in Normal mode, 0 for none.
@@ -326,6 +329,12 @@ pub fn agent_size(size: Size, side_open: bool) -> Size {
 }
 
 pub struct App {
+    /// Of agents to start, those whose hooks are not installed: asked of
+    /// their files each time, as they are installed while vilu runs.
+    pub lacking: fn(&[Start]) -> Vec<(String, &'static str)>,
+    /// A tab began to call for you out of sight: the clients' terminals
+    /// ring once.
+    bell: bool,
     pub started: Instant,
     pub tabs: Vec<Tab>,
     /// By client id.
@@ -357,6 +366,8 @@ impl App {
     /// they do, and work done to the side reports to `news`.
     pub fn new(agent: (String, Vec<String>), events: Events, news: UnboundedSender<News>) -> App {
         App {
+            lacking: crate::hooks::lacking,
+            bell: false,
             started: Instant::now(),
             tabs: Vec::new(),
             views: HashMap::new(),
@@ -411,6 +422,7 @@ impl App {
             command: None,
             completion: None,
             message: self.config_error.clone(),
+            focused: true,
             pending: Vec::new(),
             count: 0,
             side: Side::Files,
@@ -496,6 +508,7 @@ impl App {
         };
         // What it shows has been seen.
         if view.shown.is_none()
+            && view.focused
             && let Some(tab) = view
                 .tab
                 .and_then(|id| self.tabs.iter_mut().find(|t| t.id == id))
@@ -535,8 +548,12 @@ impl App {
         };
         match self.spawn(cwd, agent_size(view.size, view.side_open)) {
             Ok(id) => {
+                let lacking = (self.lacking)(start.as_slice()).pop();
                 self.begin(start);
                 self.show_tab(client, Some(id));
+                if let (Some((name, word)), Some(view)) = (lacking, self.views.get_mut(&client)) {
+                    view.message = Some(crate::hooks::note(&name, word));
+                }
             }
             Err(err) => {
                 let message = format!("could not start {}: {err}", self.agent.0);
@@ -692,6 +709,12 @@ impl App {
         let action = match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(client, *key),
             Event::Paste(text) => self.on_paste(client, text),
+            Event::FocusGained | Event::FocusLost => {
+                if let Some(view) = self.views.get_mut(&client) {
+                    view.focused = *event == Event::FocusGained;
+                }
+                Action::Redraw
+            }
             _ => Action::Nothing,
         };
         self.sync(client);
@@ -1600,7 +1623,8 @@ impl App {
             "agents" | "tabs" | "ls" => {
                 let starts = agents::installed(&self.config.agents);
                 if let Some(view) = self.views.get_mut(&client) {
-                    let agents = Agents::of(&self.tabs, Some(starts));
+                    let lacking = (self.lacking)(&starts);
+                    let agents = Agents::of(&self.tabs, Some(starts)).lacking(lacking);
                     let row = shown_tab.map_or(0, |id| agents.row_of(id));
                     show(view, Shown::Agents(agents), row);
                 }
@@ -1699,9 +1723,12 @@ impl App {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return Action::Nothing;
         };
+        let called = tab.rang || tab.state == Some(State::Waiting);
         tab.rang |= state != State::Working && !seen;
         tab.hooked = true;
         let now = (state != State::Done).then_some(state);
+        // Once, as it begins to: not again for each thing it says after.
+        self.bell |= !called && !seen && (tab.rang || now == Some(State::Waiting));
         if tab.state != now || tab.since.is_none() {
             tab.since = Some(Instant::now());
         }
@@ -1825,7 +1852,13 @@ impl App {
     fn seen(&self, id: usize) -> bool {
         self.views
             .values()
-            .any(|view| view.tab == Some(id) && view.shown.is_none())
+            .any(|view| view.tab == Some(id) && view.shown.is_none() && view.focused)
+    }
+
+    /// Whether a tab began to call for you out of sight since this was last
+    /// asked: the clients' terminals ring for it.
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
     }
 
     pub fn on_term_event(&mut self, id: usize, event: TermEvent) -> Action {
@@ -2209,9 +2242,13 @@ mod tests {
         rows: 24,
     };
 
+    /// An app that finds every agent's hooks installed, whatever this
+    /// machine has.
     fn app() -> App {
         let (events, news) = (mpsc::unbounded_channel().0, mpsc::unbounded_channel().0);
-        App::new(("cat".into(), Vec::new()), events, news)
+        let mut app = App::new(("cat".into(), Vec::new()), events, news);
+        app.lacking = |_| Vec::new();
+        app
     }
 
     fn press(app: &mut App, client: usize, code: KeyCode, modifiers: KeyModifiers) -> Action {
@@ -2909,7 +2946,7 @@ mod tests {
         let normal = "h j k l w b e 0 ^ $ gg G <C-d> <C-u> <C-f> <C-b> <PageDown> <PageUp> \
             <Home> <End> { } H M L zz zt zb / ? * # n N gt gT ]c [c i a I A V y yy Y p : \
             <Esc> <CR> <C-o> <C-l> <C-w>h <C-w>l <C-w>w <C-w><C-w> <C-w><C-h> <C-w><C-l> \
-            <C-w>c <C-w>q";
+            <C-w>c <C-w>q <C-w>gt <C-w>gT <C-w>:";
         for keys in normal.split_whitespace() {
             assert!(bound(&config.normal, keys), "{keys} in Normal mode");
         }
@@ -2918,6 +2955,76 @@ mod tests {
         for keys in terminal.split_whitespace() {
             assert!(bound(&config.terminal, keys), "{keys} in TERMINAL mode");
         }
+    }
+
+    #[test]
+    fn a_tab_that_calls_out_of_sight_rings_once_and_sight_needs_the_focus() {
+        let mut app = app();
+        attach(&mut app, 0);
+        keys(&mut app, 0, "^:tabnew\n");
+        let (first, second) = (app.tabs[0].id, app.tabs[1].id);
+        // Out of sight, waiting rings, and what it says after does not
+        // ring again; nor does going back to work.
+        app.set_state(first, State::Waiting, None);
+        assert!(app.take_bell());
+        app.set_state(first, State::Waiting, Some("again".into()));
+        app.set_state(first, State::Working, None);
+        assert!(!app.take_bell());
+        // It is looked at, and left; then done out of sight rings. In
+        // sight, nothing does.
+        keys(&mut app, 0, "^gT^gt");
+        assert!(!app.tabs[0].rang);
+        app.set_state(first, State::Done, None);
+        assert!(app.take_bell() && app.tabs[0].rang);
+        app.set_state(second, State::Waiting, None);
+        app.set_state(second, State::Done, None);
+        assert!(!app.take_bell() && !app.tabs[1].rang);
+        // With the terminal's focus elsewhere, the tab shown is out of
+        // sight too, until the focus is back.
+        app.on_event(0, &Event::FocusLost);
+        app.set_state(second, State::Done, None);
+        assert!(app.take_bell() && app.tabs[1].rang);
+        app.on_event(0, &Event::FocusGained);
+        assert!(!app.tabs[1].rang);
+    }
+
+    #[test]
+    fn an_agent_without_its_hooks_is_said_to_be_where_it_is_started() {
+        let mut app = app();
+        app.lacking = |starts| {
+            let claude = starts.iter().find(|(name, _)| name == "Claude");
+            claude
+                .map(|_| ("Claude".to_string(), "claude"))
+                .into_iter()
+                .collect()
+        };
+        app.set_config(config::with(
+            "[agents]\nClaude = \"true\"\nCodex = \"true\"",
+        ));
+        attach(&mut app, 0);
+        // Started, it is said once; another agent's start says nothing.
+        keys(&mut app, 0, "^:tabnew Claude\n");
+        assert_eq!(
+            view(&app, 0).message.as_deref(),
+            Some(
+                "Claude has no hooks, so its tab cannot say when it needs you: \
+                 vilu hooks install claude"
+            )
+        );
+        keys(&mut app, 0, "^:tabnew Codex\n");
+        assert_eq!(view(&app, 0).message, None);
+        // And in the list of agents, on its row.
+        keys(&mut app, 0, "^:agents\n");
+        let view = view(&app, 0);
+        let list = view.buffer(None, MAIN).unwrap();
+        let rows: Vec<String> = (0..list.line_count())
+            .map(|row| list.line_text(row))
+            .collect();
+        assert!(
+            rows.contains(&"   Claude  true   no hooks: vilu hooks install claude".into()),
+            "{rows:?}"
+        );
+        assert!(rows.contains(&"   Codex   true".into()), "{rows:?}");
     }
 
     #[test]

@@ -55,7 +55,11 @@ pub fn draw(frame: &mut Frame, app: &App, client: usize) {
             let at = tab.terminal.draw(frame.buffer_mut(), areas.main);
             cursor = at.filter(|_| view.typing());
         }
-        (None, None) => empty(frame, areas.main),
+        (None, None) => {
+            let starts = crate::agents::installed(&app.config.agents);
+            let lacking = (app.lacking)(&starts);
+            empty(frame, areas.main, lacking.first());
+        }
     }
     side(frame, &areas.side, areas.list, view, tab);
 
@@ -130,7 +134,7 @@ fn window_cursor(window: &crate::vim::Window) -> Option<Position> {
 
 /// With no tab to show, vim's start screen: a `~` on every line after the
 /// first, and a few lines in the middle on what to type.
-fn empty(frame: &mut Frame, area: Rect) {
+fn empty(frame: &mut Frame, area: Rect, lacking: Option<&(String, &'static str)>) {
     let tilde = Style::new().fg(ACCENT);
     for y in area.top() + 1..area.bottom() {
         frame.buffer_mut()[(area.x, y)]
@@ -172,16 +176,33 @@ fn empty(frame: &mut Frame, area: Rect) {
         .collect();
     let width = rows.iter().map(Line::width).max().unwrap_or(0) as u16;
 
-    let height = (title.len() + 1 + rows.len()) as u16;
+    // Under them, for an agent whose hooks are not installed, how to.
+    let note = lacking.map(|(name, word)| {
+        Line::from(vec![
+            Span::from(format!("so tabs say when {name} needs you, in a shell:  ")),
+            Span::styled(format!("vilu hooks install {word}"), tilde),
+        ])
+        .centered()
+    });
+    let below = if note.is_some() { 2 } else { 0 };
+    let height = (title.len() + 1 + rows.len()) as u16 + below;
     let [middle] = Layout::vertical([Constraint::Length(height)])
         .flex(Flex::Center)
         .areas(area);
-    let [title_area, _, keys_area] = Layout::vertical([
+    let [title_area, _, keys_area, _, note_area] = Layout::vertical([
         Constraint::Length(title.len() as u16),
         Constraint::Length(1),
-        Constraint::Fill(1),
+        Constraint::Length(rows.len() as u16),
+        Constraint::Length(below.saturating_sub(1)),
+        Constraint::Length(below.min(1)),
     ])
     .areas(middle);
+    if let Some(note) = note {
+        // Clear of the `~` at the left.
+        let [_, note_area] =
+            Layout::horizontal([Constraint::Length(2), Constraint::Fill(1)]).areas(note_area);
+        frame.render_widget(note, note_area);
+    }
     let title: Vec<Line> = title
         .iter()
         .map(|line| Line::from(*line).centered())
@@ -201,7 +222,10 @@ mod tests {
     #[test]
     fn the_empty_screen_is_vims_start_screen() {
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-        terminal.draw(|frame| empty(frame, frame.area())).unwrap();
+        let lacking = ("Claude".to_string(), "claude");
+        terminal
+            .draw(|frame| empty(frame, frame.area(), Some(&lacking)))
+            .unwrap();
         let buffer = terminal.backend().buffer();
         let row = |y: u16| -> String { (0..80).map(|x| buffer[(x, y)].symbol()).collect() };
         assert_eq!(row(0).trim(), "");
@@ -215,5 +239,10 @@ mod tests {
             text.iter()
                 .any(|row| row.contains("type  :tabnew <Tab>   to pick an agent"))
         );
+        assert!(text.iter().any(|row| {
+            row.contains(
+                "so tabs say when Claude needs you, in a shell:  vilu hooks install claude",
+            )
+        }));
     }
 }

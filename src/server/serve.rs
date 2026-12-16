@@ -138,16 +138,14 @@ async fn serve() -> Result {
                     }
                     Action::Stop => break,
                 }
+                ring(&mut app, &mut clients, false);
             }
             Some((terminal, event)) = saying.recv() => {
-                if matches!(event, alacritty_terminal::event::Event::Bell) {
-                    for display in clients.values_mut().filter_map(|c| c.display.as_mut()) {
-                        display.bell = true;
-                    }
-                }
+                let rang = matches!(event, alacritty_terminal::event::Event::Bell);
                 if app.on_term_event(terminal, event) == Action::Redraw {
                     mark_stale(&mut clients);
                 }
+                ring(&mut app, &mut clients, rang);
             }
             Some(news) = hearing_news.recv() => {
                 if app.on_news(news) {
@@ -191,6 +189,17 @@ async fn serve() -> Result {
         .collect();
     let _ = timeout(Duration::from_secs(1), join_all(writers)).await;
     Ok(())
+}
+
+/// Ring every client's terminal with its next frame, if a program rang or
+/// a tab began to call for you out of sight.
+fn ring(app: &mut App, clients: &mut HashMap<usize, Client>, rang: bool) {
+    if app.take_bell() || rang {
+        for display in clients.values_mut().filter_map(|c| c.display.as_mut()) {
+            display.bell = true;
+            display.stale = true;
+        }
+    }
 }
 
 fn mark_stale(clients: &mut HashMap<usize, Client>) {

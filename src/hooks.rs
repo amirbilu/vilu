@@ -90,6 +90,40 @@ pub fn install(agent: Option<&str>) -> Result {
     Ok(())
 }
 
+/// Of the agents there are to start, those whose hooks are not installed:
+/// each one's name, and the word `vilu hooks install` takes for it. An
+/// agent that needs none, or whose file cannot be read, is not among them.
+pub fn lacking(starts: &[crate::agents::Start]) -> Vec<(String, &'static str)> {
+    let lacks = |word: &str| {
+        let (file, events) = match word {
+            "claude" => (
+                home("CLAUDE_CONFIG_DIR", ".claude").map(|dir| dir.join("settings.json")),
+                &CLAUDE[..],
+            ),
+            _ => (
+                home("CODEX_HOME", ".codex").map(|dir| dir.join("hooks.json")),
+                &CODEX[..],
+            ),
+        };
+        let text = file.and_then(|file| read(&file));
+        text.is_ok_and(|text| matches!(hooks(&text, word, events), Ok(Some(_))))
+    };
+    let known = [("Claude", "claude"), ("Codex", "codex")];
+    starts
+        .iter()
+        .filter_map(|(name, _)| known.iter().find(|(known, _)| known == name))
+        .filter(|(_, word)| lacks(word))
+        .map(|(name, word)| (name.to_string(), *word))
+        .collect()
+}
+
+/// What to say of an agent whose hooks are not installed.
+pub fn note(name: &str, word: &str) -> String {
+    format!(
+        "{name} has no hooks, so its tab cannot say when it needs you: vilu hooks install {word}"
+    )
+}
+
 /// Take vilu's hooks out of `agent`'s files, saying what was done.
 pub fn uninstall(agent: Option<&str>) -> Result {
     let files = match agent {
