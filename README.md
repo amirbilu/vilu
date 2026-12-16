@@ -6,7 +6,7 @@ Run your coding agents side by side, see what each one changed, and point at
 the lines you want to talk about. One terminal, and the keys your hands
 already know.
 
-![Two Claude Code sessions in vilu: starting them from the agents list, seeing both finish, reading one's diff, picking lines in it and sending them back to the agent](assets/demo.gif)
+![Two Claude Code sessions in vilu: starting them from the agents list, seeing both finish, reading one's diff, picking lines in it and telling the agent what to change about them](assets/demo.gif)
 
 - **Every agent in its own tab.** Claude Code, Codex and OpenCode, each in its
   own interface. `:tabnew Claude` starts one.
