@@ -2,29 +2,25 @@
 
 <p align="center"><b>A vim-inspired agent multiplexer.</b></p>
 
-Run your coding agents side by side, see what each one changed, and point at
-the lines you want to talk about. One terminal, and the keys your hands
-already know.
+A small terminal tool to make vim users feel at home with coding agents.
+Claude Code, Codex and OpenCode run in tabs; you read their diffs and point
+at lines with vim's keys, then `:detach` and come back later.
 
 ![Two Claude Code sessions in vilu: starting them from the agents list, seeing both finish, reading one's diff, picking lines in it and telling the agent what to change about them](assets/demo.gif)
 
-- **Every agent in its own tab.** Claude Code, Codex and OpenCode, each in its
-  own interface. `:tabnew Claude` starts one.
-- **Know who needs you.** A tab turns amber the moment its agent finishes or
-  asks for permission, and your terminal rings once if you were looking
-  elsewhere. `]w` takes you there.
-- **See what they're doing.** `:agents` shows them all at a glance: running
-  `cargo test`, editing `src/app.rs`, waiting on you.
-- **Read the change as it's made.** Live side-by-side diffs, highlighted.
-- **Read the pull request before it is one.** `:changes` lists everything
-  since the branch left `main`, committed or not.
-- **Point, then ask.** Pick lines of a diff with `V`, type `:` and what you
-  think of them, and the agent gets the lines and your words while you keep
-  reading. `y` `p` drops `src/app.rs:3-5` into its prompt instead.
-- **Walk away.** `:detach`, and the agents keep working. Reboot, and every
-  tab comes back with its conversation. A bug in vilu costs one keypress, not
-  your agents.
-- **One binary.** No plugins, nothing to configure.
+- **Tabs.** `:tabnew Claude` starts an agent in a new tab, in its own
+  interface. `:worktree fix-parser Claude` gives it a branch of its own.
+- **Waiting.** A tab turns amber when its agent is done or asks for
+  permission, and the terminal rings once if you are elsewhere. `]w` goes there. `:agents` lists
+  what each one is doing: `cargo test`, editing `src/app.rs`, waiting.
+- **Diffs.** Side by side, updated as the agent edits. `:changes` lists
+  everything since the branch left `main`, committed or not.
+- **Point.** `V` picks lines of a diff, `:` sends them to the agent with
+  your note, and you keep reading. `y` `p` puts `src/app.rs:3-5` in its
+  prompt instead.
+- **Detach.** `:detach`, and the agents keep running. After a reboot every
+  tab comes back with its conversation.
+- **One binary.** No plugins, no config needed.
 
 ## Install
 
@@ -74,8 +70,8 @@ vilu kill     # stop everything
 vilu restart  # after an upgrade: waits for working agents, then the new version; they resume
 ```
 
-If vilu hits a bug, it says so and keeps going, and writes it to
-`~/.local/state/vilu/log`. Attaching that to an issue helps a lot.
+A bug in vilu costs one action, not your agents: it says so, keeps going,
+and writes it to `~/.local/state/vilu/log`. Please attach that to an issue.
 
 Agents can be driven from a script, or from another agent:
 
@@ -88,8 +84,7 @@ vilu tab close 2   # -f if something still runs there
 ```
 
 Anything running as you can do this, as with `tmux send-keys`. `vilu skill
-install` teaches Claude Code, Codex and OpenCode these commands, so one agent
-can hand work to another.
+install` teaches the agents these commands, so one can hand work to another.
 
 An agent that reports its own status with OSC 7501, as newer Claude Code
 does, needs no hooks for its tab to show it.
