@@ -34,6 +34,8 @@ pub fn run() -> Result {
     // doesn't reach it. It fails only for a process that already leads one,
     // which is as good.
     let _ = rustix::process::setsid();
+    // A skill installed by an older vilu says what this one does.
+    crate::skill::refresh();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

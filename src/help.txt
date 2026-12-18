@@ -69,5 +69,7 @@ FROM A SHELL
   vilu hooks install claude|codex
                  let tabs know when an agent waits or is done,
                  and resume it after a reboot
+  vilu skill install
+                 teach the agents these tab commands
 
 Keys can be changed in ~/.config/vilu/config.toml.

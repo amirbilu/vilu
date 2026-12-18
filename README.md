@@ -51,8 +51,8 @@ Linux and macOS. Or with cargo:
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
   Option keys.
-- Uninstall: `vilu hooks uninstall claude` (and `codex`), then delete the
-  binary and `~/.local/state/vilu`.
+- Uninstall: `vilu hooks uninstall claude` (and `codex`), and `vilu skill
+  uninstall` if you installed it, then delete the binary and `~/.local/state/vilu`.
 
 </details>
 
@@ -82,7 +82,9 @@ vilu tab capture 2 # the text on its screen; -a with what scrolled off
 vilu tab close 2   # -f if something still runs there
 ```
 
-Anything running as you can do this, as with `tmux send-keys`.
+Anything running as you can do this, as with `tmux send-keys`. `vilu skill
+install` teaches Claude Code, Codex and OpenCode these commands, so one agent
+can hand work to another.
 
 An agent that reports its own status with OSC 7501, as newer Claude Code
 does, needs no hooks for its tab to show it.

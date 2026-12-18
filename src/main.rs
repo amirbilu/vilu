@@ -30,6 +30,11 @@ vilu: a vim-inspired agent multiplexer
                                  and it resumes after a reboot
   vilu hooks uninstall <agent>
 
+  vilu skill install             teach the agents vilu's tab commands, so
+                                 one can start and wait for the others
+  vilu skill uninstall
+  vilu skill show                the skill, as installed
+
   vilu --version
 
 A tab is its number or its folder's name, as vilu ls shows.
@@ -54,6 +59,7 @@ fn main() -> ExitCode {
         Some("set-state") => server::client::set_state(&args[1..]),
         Some("hook") => server::client::hook(&args[1..]),
         Some("tab") => server::client::tab(&args[1..]),
+        Some("skill") => vilu::skill::run(&args[1..]),
         Some("-h" | "--help" | "help") => {
             print!("{USAGE}");
             Ok(())

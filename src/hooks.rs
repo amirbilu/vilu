@@ -199,7 +199,7 @@ fn update(file: &Path, changed: Option<String>) -> Result {
 }
 
 /// An agent's folder: the one its variable names, or `~/{default}`.
-fn home(variable: &str, default: &str) -> Result<PathBuf> {
+pub(crate) fn home(variable: &str, default: &str) -> Result<PathBuf> {
     if let Some(dir) = env::var_os(variable).filter(|dir| !dir.is_empty()) {
         return Ok(dir.into());
     }
@@ -217,7 +217,7 @@ fn read(file: &Path) -> Result<String> {
 }
 
 /// Written whole or not at all, beside it first; its folder made if new.
-fn write(file: &Path, text: &str) -> Result {
+pub(crate) fn write(file: &Path, text: &str) -> Result {
     // A file kept elsewhere through a link stays there, and the link too.
     let file = &fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     if let Some(dir) = file.parent() {

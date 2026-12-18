@@ -13,6 +13,7 @@ mod highlight;
 mod hooks;
 pub mod server;
 mod session;
+pub mod skill;
 mod state;
 mod theme;
 mod tree;
