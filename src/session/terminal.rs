@@ -104,6 +104,19 @@ struct Told {
     folder: Option<PathBuf>,
     /// What its progress bar said last, with OSC 9;4; taken when read.
     progress: Option<State>,
+    /// What it reported of itself with OSC 7501 since last read, in order.
+    reports: Vec<Report>,
+}
+
+/// What a program reports of itself with OSC 7501, Rex's program status
+/// protocol: `7501;state=S:kind=K:msg=M`, its message in base64. Working
+/// and blocked are working and waiting; done and error are done; idle and
+/// clear are neither, and call for no one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub state: Option<State>,
+    /// Its message, or why it waits, or that it failed.
+    pub said: Option<String>,
 }
 
 impl Terminal {
@@ -113,6 +126,11 @@ impl Terminal {
     /// What the program's progress bar said since this was last asked.
     pub fn progress(&self) -> Option<State> {
         self.told.lock().progress.take()
+    }
+
+    /// What the program reported of itself since this was last asked.
+    pub fn reports(&self) -> Vec<Report> {
+        std::mem::take(&mut self.told.lock().reports)
     }
 
     /// Whether a program other than the shell runs in front in it, as an
@@ -398,6 +416,11 @@ impl Read for Listening {
                 Some(Said::Notice) => self.proxy.send_event(Event::Bell),
                 Some(Said::Folder(folder)) => self.told.lock().folder = Some(folder),
                 Some(Said::Progress(state)) => self.told.lock().progress = Some(state),
+                Some(Said::Status(report)) => self.told.lock().reports.push(report),
+                // Yes, as Rex answers: this terminal hears it.
+                Some(Said::Asked) => self
+                    .proxy
+                    .send_event(Event::PtyWrite("\x1b]7501;?\x1b\\".into())),
                 None => {}
             }
         }
@@ -498,8 +521,10 @@ impl Osc {
         }
         match () {
             _ if notifies(&self.said) => Some(Said::Notice),
+            _ if self.said == b"7501;?" => Some(Said::Asked),
             _ => folder(&self.said)
                 .map(Said::Folder)
+                .or_else(|| status(&self.said).map(Said::Status))
                 .or_else(|| progress(&self.said).map(Said::Progress)),
         }
     }
@@ -514,6 +539,70 @@ enum Said {
     Folder(PathBuf),
     /// What its progress bar says the program is doing: OSC 9;4.
     Progress(State),
+    /// What the program reports of itself: OSC 7501.
+    Status(Report),
+    /// Whether this terminal hears OSC 7501: `7501;?`.
+    Asked,
+}
+
+/// A report in OSC 7501's `7501;state=S:kind=K:msg=M`. Only the program's
+/// own: one with an `id` speaks for something under it, such as a subagent.
+fn status(said: &[u8]) -> Option<Report> {
+    let said = std::str::from_utf8(said.strip_prefix(b"7501;")?).ok()?;
+    let (mut state, mut kind, mut msg) = (None, None, None);
+    for pair in said.split(':') {
+        let Some(pair) = pair.split_once('=') else {
+            continue;
+        };
+        match pair {
+            ("state", value) => state = Some(value),
+            ("kind", value) => kind = Some(value),
+            ("msg", value) => msg = base64(value),
+            ("id", _) => return None,
+            _ => {}
+        }
+    }
+    let (state, said) = match state? {
+        "working" => (Some(State::Working), msg),
+        "blocked" => (
+            Some(State::Waiting),
+            msg.or(kind.map(|kind| format!("{kind} asked"))),
+        ),
+        "done" => (Some(State::Done), msg),
+        "error" => (
+            Some(State::Done),
+            Some(msg.map_or("failed".into(), |msg| format!("failed: {msg}"))),
+        ),
+        "idle" => (None, msg),
+        "clear" => (None, None),
+        _ => return None,
+    };
+    Some(Report { state, said })
+}
+
+/// Base64 text, its padding optional; none if it is not, or holds a
+/// control character, which would be typed to the screen.
+fn base64(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut count) = (0u32, 0);
+    for byte in text.trim_end_matches('=').bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            bytes.push((bits >> count) as u8);
+        }
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.chars().any(char::is_control)).then_some(text)
 }
 
 /// ConEmu's progress bar, `9;4;st;pr`, as Windows Terminal, Ghostty and
@@ -836,6 +925,52 @@ mod tests {
         terminal.told.lock().progress = Some(State::Working);
         assert_eq!(terminal.progress(), Some(State::Working));
         assert_eq!(terminal.progress(), None);
+    }
+
+    #[test]
+    fn a_program_reports_its_status_with_osc_7501() {
+        let said = |output: &[u8]| {
+            let mut osc = Osc::default();
+            output.iter().filter_map(|&byte| osc.feed(byte)).last()
+        };
+        let report = |state, said: Option<&str>| {
+            Some(Said::Status(Report {
+                state,
+                said: said.map(String::from),
+            }))
+        };
+        assert_eq!(
+            said(b"\x1b]7501;state=working\x1b\\"),
+            report(Some(State::Working), None)
+        );
+        // "Allow Bash?" in base64, its padding left off.
+        assert_eq!(
+            said(b"\x1b]7501;state=blocked:kind=permission:msg=QWxsb3cgQmFzaD8\x07"),
+            report(Some(State::Waiting), Some("Allow Bash?"))
+        );
+        assert_eq!(
+            said(b"\x1b]7501;state=blocked:kind=question\x07"),
+            report(Some(State::Waiting), Some("question asked"))
+        );
+        assert_eq!(
+            said(b"\x1b]7501;app=claude:state=done:msg=RG9uZQ==\x07"),
+            report(Some(State::Done), Some("Done"))
+        );
+        assert_eq!(
+            said(b"\x1b]7501;state=error\x07"),
+            report(Some(State::Done), Some("failed"))
+        );
+        assert_eq!(said(b"\x1b]7501;state=idle\x07"), report(None, None));
+        assert_eq!(said(b"\x1b]7501;state=clear\x07"), report(None, None));
+        // A subagent's, an unknown state, a message with a control
+        // character in it ("a\x1bb"), or the question whether it is heard.
+        assert_eq!(said(b"\x1b]7501;id=7:state=working\x07"), None);
+        assert_eq!(said(b"\x1b]7501;state=sleeping\x07"), None);
+        assert_eq!(
+            said(b"\x1b]7501;state=done:msg=YRti\x07"),
+            report(Some(State::Done), None)
+        );
+        assert_eq!(said(b"\x1b]7501;?\x1b\\"), Some(Said::Asked));
     }
 
     #[test]

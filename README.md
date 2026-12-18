@@ -83,6 +83,9 @@ vilu tab close 2   # -f if something still runs there
 
 Anything running as you can do this, as with `tmux send-keys`.
 
+An agent that reports its own status with OSC 7501, as newer Claude Code
+does, needs no hooks for its tab to show it.
+
 | Key                        | Does                                         |
 | -------------------------- | -------------------------------------------- |
 | `Ctrl-w N`, `i`            | NORMAL mode; back to typing                  |

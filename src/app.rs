@@ -1827,6 +1827,23 @@ impl App {
         Action::Redraw
     }
 
+    /// Tab `id`'s agent says it is idle: neither at work nor waiting, and
+    /// with no call for anyone. A tab that called still does till seen.
+    fn settle(&mut self, id: usize, said: Option<String>) -> Action {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return Action::Nothing;
+        };
+        tab.hooked = true;
+        if tab.state.is_some() {
+            tab.since = Some(Instant::now());
+        }
+        tab.state = None;
+        tab.said = said;
+        tab.changes.editing = None;
+        self.list_agents();
+        Action::Redraw
+    }
+
     /// The session of tab `id`'s agent, from its hooks.
     pub fn set_session(&mut self, id: usize, session: Session) -> Action {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -1953,6 +1970,14 @@ impl App {
             && !(waiting && state == State::Done)
         {
             self.set_state(id, state, None);
+        }
+        // What it reported of itself, in order, as its hooks would say it.
+        let reports = self.tab(id).map(|tab| tab.terminal.reports());
+        for report in reports.into_iter().flatten() {
+            match report.state {
+                Some(state) => self.set_state(id, state, report.said),
+                None => self.settle(id, report.said),
+            };
         }
         let seen = self.seen(id);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
