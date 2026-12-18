@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>vilu: a vim-inspired agent multiplexer</title>
-<meta name="description" content="Run Claude Code, Codex and OpenCode side by side, see what each one changed, and point at the lines you want to talk about. One terminal, vim's keys, and agents that keep working when you leave.">
+<meta name="description" content="A terminal multiplexer for Claude Code, Codex and OpenCode, with vim's keys. Live diffs, visual-select to point at lines, :detach to leave them running.">
 <meta property="og:title" content="vilu: a vim-inspired agent multiplexer">
-<meta property="og:description" content="Coding agents side by side, live diffs of what they change, and a tab that tells you when one needs you. Back after a reboot. One Rust binary.">
+<meta property="og:description" content="Agents in tabs, vim keys. Live diffs, ]w to the one waiting on you, :detach to leave. One Rust binary.">
 <meta property="og:image" content="https://amirbilu.github.io/vilu/social.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -258,8 +258,8 @@ td:last-child { color: var(--muted); }
   <ol class="gutter" id="gutter" aria-hidden="true"></ol>
 
   <header class="hero" id="top">
-    <h1>Every agent, <mark>one terminal</mark>.<span class="caret" aria-hidden="true"></span></h1>
-    <p class="lede"><b>Run your coding agents side by side</b>, see what each one changed, and point at the lines you want to talk about. They keep working when you leave, and come back after a reboot.</p>
+    <h1>Vim for your <mark>agents</mark>.<span class="caret" aria-hidden="true"></span></h1>
+    <p class="lede"><b>A multiplexer for coding agents.</b> Diffs as they edit, <code>V</code> to point at lines, <code>:detach</code> to leave them running.</p>
     <div class="get">
       <div class="cmd">
         <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
@@ -276,12 +276,12 @@ td:last-child { color: var(--muted); }
     <h2><span>Point, then ask</span><i>*vilu-point*</i></h2>
     <div class="point">
       <div>
-        <p class="sub">Pick lines in a diff, a file or the terminal, and say what you think of them. The agent gets the lines and your words, and you keep reading.</p>
+        <p class="sub">Visual-select in a diff, a file or the terminal. The range and your note go to the agent.</p>
         <ol>
-          <li><kbd>V</kbd> starts picking lines</li>
-          <li><kbd>j</kbd> <kbd>k</kbd> grow the selection</li>
-          <li><kbd>:</kbd> and your words send both to the agent</li>
-          <li>or <kbd>y</kbd> <kbd>p</kbd> puts the file and its lines in the prompt</li>
+          <li><kbd>V</kbd> select</li>
+          <li><kbd>j</kbd> <kbd>k</kbd> extend</li>
+          <li><kbd>:</kbd> note, <kbd>Enter</kbd> sends</li>
+          <li>or <kbd>y</kbd> <kbd>p</kbd> pastes <code>file:3-5</code> into the prompt</li>
         </ol>
       </div>
       <div>
@@ -296,42 +296,42 @@ td:last-child { color: var(--muted); }
   </section>
 
   <section id="why">
-    <h2><span>Why vilu</span><i>*vilu-why*</i></h2>
+    <h2><span>What it does</span><i>*vilu-why*</i></h2>
     <div class="why">
       <div>
         <span class="glyph strip" aria-hidden="true"><span>1 api ◐</span><span class="stopped">2 web</span></span>
-        <h3>Know who needs you</h3>
-        <p>Claude Code, Codex and OpenCode, each in its own interface. A tab turns amber the moment its agent finishes or asks for permission, and your terminal rings once if you were looking elsewhere. <code>:agents</code> shows the rest: running <code>cargo test</code>, editing <code>src/app.rs</code>.</p>
+        <h3>Waiting</h3>
+        <p>A tab goes amber when its agent stops or asks. <code>]w</code> jumps there. <code>:agents</code> lists what each is doing: <code>cargo test</code>, editing <code>src/app.rs</code>.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--green)">+ <span style="color:var(--pink)">-</span></span>
-        <h3>Read the change as it's made</h3>
-        <p>Side-by-side diffs of everything since your branch left <code>main</code>, highlighted, committed or not: the pull request before it is one. The file the agent is editing is marked.</p>
+        <h3>Diffs</h3>
+        <p>Side by side, everything since <code>main</code>, committed or not. Follows the agent as it edits.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--violet)">:detach</span>
-        <h3>Walk away</h3>
-        <p><code>:detach</code>, and the agents keep working. Reboot, and every tab comes back with its conversation. <code>:worktree fix-parser Claude</code> gives an agent a branch of its own.</p>
+        <h3>Detach</h3>
+        <p><code>:detach</code>; the agents keep running. Tabs and conversations survive a reboot. <code>:worktree fix-parser Claude</code> for a branch of its own.</p>
       </div>
       <div>
         <span class="glyph" style="color:var(--blue)">1 binary</span>
         <h3>One binary</h3>
-        <p>Written in Rust. No plugins, nothing to configure.</p>
+        <p>Rust. No plugins, no config needed.</p>
       </div>
     </div>
   </section>
 
   <section id="keys">
-    <h2><span>Six keys for day one</span><i>*vilu-keys*</i></h2>
-    <p class="sub">The rest are in <kbd>:help</kbd> and the <a href="https://github.com/amirbilu/vilu#use">README</a>, and every one can be rebound.</p>
+    <h2><span>Keys</span><i>*vilu-keys*</i></h2>
+    <p class="sub">The rest: <kbd>:help</kbd>, the <a href="https://github.com/amirbilu/vilu#use">README</a>. All rebindable.</p>
     <div class="keys">
       <table>
-        <tr><td><kbd>:tabnew Claude</kbd></td><td>start an agent in a new tab; <kbd>Tab</kbd> lists them</td></tr>
-        <tr><td><kbd>Ctrl-w N</kbd></td><td>stop typing, start reading; <kbd>i</kbd> to type again</td></tr>
-        <tr><td><kbd>Enter</kbd></td><td>open the file or change under the cursor</td></tr>
-        <tr><td><kbd>V</kbd> <kbd>:</kbd></td><td>pick lines, then say something about them to the agent</td></tr>
-        <tr><td><kbd>]w</kbd></td><td>to the next agent that needs you</td></tr>
-        <tr><td><kbd>:detach</kbd></td><td>leave; the agents keep running</td></tr>
+        <tr><td><kbd>:tabnew Claude</kbd></td><td>agent in a new tab; <kbd>Tab</kbd> completes</td></tr>
+        <tr><td><kbd>&lt;C-w&gt;N</kbd></td><td>Normal mode; <kbd>i</kbd> back to the agent</td></tr>
+        <tr><td><kbd>&lt;CR&gt;</kbd></td><td>open the file or change under the cursor</td></tr>
+        <tr><td><kbd>V</kbd> <kbd>:</kbd></td><td>a note on a range, to the agent</td></tr>
+        <tr><td><kbd>]w</kbd></td><td>next agent waiting on you</td></tr>
+        <tr><td><kbd>:detach</kbd></td><td>agents keep running</td></tr>
       </table>
     </div>
   </section>
@@ -353,7 +353,7 @@ td:last-child { color: var(--muted); }
       <code>curl -fsSL https://raw.githubusercontent.com/amirbilu/vilu/master/install.sh | sh</code>
       <button type="button" class="copy">Copy</button>
     </div>
-    <p class="fine">Needs <code>git</code>, and the agents you run. Linux and macOS. MIT. <a href="https://github.com/amirbilu/vilu">Source on GitHub</a>.</p>
+    <p class="fine">Linux, macOS. Needs <code>git</code>. MIT. <a href="https://github.com/amirbilu/vilu">Source on GitHub</a>.</p>
   </section>
 
 </main>
