@@ -67,9 +67,9 @@ FROM A SHELL
                  close tab 2; -f if something runs there
   vilu tab capture 2
                  the text on tab 2's screen; -a with its history
-  vilu hooks install codex
-                 let tabs know when Codex waits or is done, and
-                 resume it after a reboot; Claude Code needs none
+  vilu hooks install claude|codex
+                 let tabs know when an agent waits or is done,
+                 and resume it after a reboot
   vilu skill install
                  teach the agents these tab commands
 

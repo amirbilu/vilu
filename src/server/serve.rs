@@ -47,12 +47,9 @@ pub fn run(args: &[String]) -> Result {
     }
     // A skill installed by an older vilu says what this one does.
     crate::skill::refresh();
-    // Claude Code's hooks, for the tabs to hand it. Without them, tabs
-    // still work; they only can't tell what it is doing.
-    if let Some(dir) = crate::hooks::plugin_dir()
-        && let Err(err) = crate::hooks::write_plugin(&dir)
-    {
-        eprintln!("vilu: {}: {err}", dir.display());
+    // What vilu 0.7.4 handed Claude Code in its tabs, unused since.
+    if let Some(folder) = state::folder() {
+        let _ = fs::remove_dir_all(folder.join("claude-plugin"));
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

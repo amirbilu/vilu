@@ -55,22 +55,10 @@ const NOTIFY: [&str; 2] = [
 /// Install the hooks of `agent`, saying what was done.
 pub fn install(agent: Option<&str>) -> Result {
     match agent {
-        // Each tab hands it vilu's hooks, in a plugin: none go in its
-        // settings. Those put there before run as well, which is harmless.
         Some("claude") => {
-            println!(
-                "vilu: claude needs no hooks installed: started in a vilu tab, \
-                 it is given vilu's own"
-            );
             let file = home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json");
-            if hooks(&read(&file)?, "claude", &CLAUDE)?.is_none() {
-                println!(
-                    "vilu: those installed before are in {}; \
-                     vilu hooks uninstall claude takes them out",
-                    file.display()
-                );
-            }
-            return Ok(());
+            let text = read(&file)?;
+            update(&file, hooks(&text, "claude", &CLAUDE)?)?;
         }
         Some("codex") => {
             let dir = home("CODEX_HOME", ".codex")?;
@@ -94,63 +82,12 @@ pub fn install(agent: Option<&str>) -> Result {
             );
             return Ok(());
         }
-        _ => return Err("hooks install codex (claude and opencode need none)".into()),
+        _ => return Err("hooks install claude, codex or opencode".into()),
     }
     if !on_path() {
         println!("vilu: the hooks run `vilu`, which is not on your PATH yet");
     }
     Ok(())
-}
-
-/// Where the Claude Code plugin that carries vilu's hooks is kept:
-/// `$XDG_STATE_HOME/vilu/claude-plugin`, else under `~/.local/state`.
-pub fn plugin_dir() -> Option<PathBuf> {
-    Some(crate::state::folder()?.join("claude-plugin"))
-}
-
-/// Write the plugin that gives a Claude Code started in a tab vilu's hooks,
-/// with no word in the user's settings: tabs name it in
-/// `CLAUDE_CODE_PLUGIN_DIRS`. Its hooks run this binary, wherever it is.
-pub fn write_plugin(dir: &Path) -> Result {
-    let exe = env::current_exe()?;
-    let exe = format!("'{}'", exe.to_string_lossy().replace('\'', r"'\''"));
-    let mut hooks = Map::new();
-    for (event, state) in CLAUDE {
-        let command = format!("{exe} hook claude {state}");
-        hooks.insert(
-            event.into(),
-            json!([{ "hooks": [{ "type": "command", "command": command }] }]),
-        );
-    }
-    let manifest = json!({
-        "name": "vilu",
-        "version": env!("CARGO_PKG_VERSION"),
-        "description": "Tells vilu what Claude Code is doing in its tab.",
-    });
-    for (file, value) in [
-        (".claude-plugin/plugin.json", manifest),
-        ("hooks/hooks.json", json!({ "hooks": hooks })),
-    ] {
-        let text = serde_json::to_string_pretty(&value)? + "\n";
-        let file = dir.join(file);
-        if read(&file)? != text {
-            write(&file, &text)?;
-        }
-    }
-    Ok(())
-}
-
-/// `CLAUDE_CODE_PLUGIN_DIRS` as a tab has it: the plugins named in
-/// `before`, then vilu's, once.
-pub fn plugin_dirs(before: Option<&str>, dir: &Path) -> String {
-    let dir = dir.to_string_lossy();
-    let mut dirs: Vec<&str> = before
-        .unwrap_or_default()
-        .split(':')
-        .filter(|other| !other.is_empty() && *other != dir)
-        .collect();
-    dirs.push(&dir);
-    dirs.join(":")
 }
 
 /// Of the agents there are to start, those whose hooks are not installed:
@@ -171,8 +108,7 @@ pub fn without_hooks(starts: &[crate::agents::Start]) -> Vec<(String, &'static s
         let text = file.and_then(|file| read(&file));
         text.is_ok_and(|text| matches!(hooks(&text, word, events), Ok(Some(_))))
     };
-    // Claude Code is given its hooks in each tab, by the plugin.
-    let known = [("Codex", "codex")];
+    let known = [("Claude", "claude"), ("Codex", "codex")];
     starts
         .iter()
         .filter_map(|(name, _)| known.iter().find(|(known, _)| known == name))
@@ -358,37 +294,6 @@ fn without_notify(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_plugin_carries_claudes_hooks_and_is_named_once() {
-        let dir = std::env::temp_dir().join(format!("vilu-plugin-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        write_plugin(&dir).unwrap();
-        let manifest = read(&dir.join(".claude-plugin/plugin.json")).unwrap();
-        assert!(manifest.contains("\"name\": \"vilu\""), "{manifest}");
-        let hooks: Value =
-            serde_json::from_str(&read(&dir.join("hooks/hooks.json")).unwrap()).unwrap();
-        for (event, state) in CLAUDE {
-            let command = hooks["hooks"][event][0]["hooks"][0]["command"]
-                .as_str()
-                .unwrap();
-            assert!(command.starts_with('\''), "{command}");
-            assert!(
-                command.ends_with(&format!(" hook claude {state}")),
-                "{command}"
-            );
-        }
-        // A second write changes nothing.
-        write_plugin(&dir).unwrap();
-        let _ = fs::remove_dir_all(&dir);
-
-        let ours = Path::new("/state/vilu/claude-plugin");
-        assert_eq!(plugin_dirs(None, ours), "/state/vilu/claude-plugin");
-        assert_eq!(
-            plugin_dirs(Some("/a:/state/vilu/claude-plugin::/b"), ours),
-            "/a:/b:/state/vilu/claude-plugin"
-        );
-    }
 
     #[test]
     fn hooks_from_before_say_their_agent() {

@@ -32,7 +32,7 @@ Then, for each agent you use:
 
 | Agent       | Setup                        | Tab shows working / waiting / done | Resumed after a reboot |
 | ----------- | ---------------------------- | ---------------------------------- | ---------------------- |
-| Claude Code | none needed                  | yes                                | yes                    |
+| Claude Code | `vilu hooks install claude`  | yes                                | yes                    |
 | Codex       | `vilu hooks install codex`   | yes                                | yes                    |
 | OpenCode    | none needed                  | no                                 | when started with `:tabnew OpenCode` |
 
@@ -48,8 +48,8 @@ Linux and macOS. Or with cargo:
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
   Option keys.
-- Uninstall: `vilu hooks uninstall codex`, and `vilu skill uninstall` if you
-  installed it, then delete the binary and `~/.local/state/vilu`.
+- Uninstall: `vilu hooks uninstall claude` (and `codex`), and `vilu skill
+  uninstall` if you installed it, then delete the binary and `~/.local/state/vilu`.
 
 </details>
 
