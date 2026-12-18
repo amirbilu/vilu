@@ -56,6 +56,7 @@ FROM A SHELL
   vilu           attach, starting the server
   vilu ls        the tabs, and what each agent is doing
   vilu kill      stop the server and every agent
+  vilu restart   a new server once no agent works; they resume
   vilu tab new [Agent] [dir]
                  open a tab, starting Agent
   vilu tab send 2 "text"

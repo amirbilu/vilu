@@ -22,7 +22,8 @@ already know.
   think of them, and the agent gets the lines and your words while you keep
   reading. `y` `p` drops `src/app.rs:3-5` into its prompt instead.
 - **Walk away.** `:detach`, and the agents keep working. Reboot, and every
-  tab comes back with its conversation.
+  tab comes back with its conversation. A bug in vilu costs one keypress, not
+  your agents.
 - **One binary.** No plugins, nothing to configure.
 
 ## Install
@@ -47,7 +48,7 @@ Linux and macOS. Or with cargo:
 <details>
 <summary>Options, macOS, uninstalling</summary>
 
-- `VILU_INSTALL_DIR` (default `~/.local/bin`), `VILU_VERSION=v0.7.2`,
+- `VILU_INSTALL_DIR` (default `~/.local/bin`), `VILU_VERSION=v0.7.4`,
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
   Option keys.
@@ -70,7 +71,11 @@ In the config, `[nmap]`/`[amap]` are now `[normal]`/`[terminal]`.
 vilu          # attach (starts the server)
 vilu ls       # tabs and what each agent is doing
 vilu kill     # stop everything
+vilu restart  # after an upgrade: waits for working agents, then the new version; they resume
 ```
+
+If vilu hits a bug, it says so and keeps going, and writes it to
+`~/.local/state/vilu/log`. Attaching that to an issue helps a lot.
 
 Agents can be driven from a script, or from another agent:
 

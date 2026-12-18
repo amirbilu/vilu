@@ -25,53 +25,96 @@ use crate::Result;
 use crate::app::State;
 
 /// Connect to the server, starting it first if nothing answers, and stay
-/// attached until it detaches or the server stops.
+/// attached until it detaches or the server stops. A server restarting is
+/// waited for, and attached to again.
 pub fn attach() -> Result {
     runtime()?.block_on(async {
-        let stream = connect_or_start().await?;
-        let (mut reader, mut writer) = stream.into_split();
-        let (cols, rows) = terminal::size()?;
-        let screen = Screen::enter()?;
-        super::send(&mut writer, &ToServer::Attach { cols, rows }).await?;
-
-        // Reads apart from the loop below, where a read cut short by a key
-        // would lose bytes.
-        let (heard, mut hearing) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Ok(Some(message)) = super::receive::<ToClient>(&mut reader).await {
-                if heard.send(message).is_err() {
-                    return;
-                }
-            }
-        });
-
-        let mut events = EventStream::new();
-        let mut stdout = tokio::io::stdout();
-        let farewell: Result<String> = loop {
-            tokio::select! {
-                event = events.next() => match event {
-                    Some(Ok(event)) => super::send(&mut writer, &ToServer::Event(event)).await?,
-                    Some(Err(err)) => break Err(err.into()),
-                    None => break Ok(String::new()),
-                },
-                message = hearing.recv() => match message {
-                    Some(ToClient::Frame(bytes)) => {
-                        stdout.write_all(&bytes).await?;
-                        stdout.flush().await?;
-                    }
-                    Some(ToClient::Bye(reason)) => break Ok(reason),
-                    Some(ToClient::Text(_) | ToClient::Error(_)) => {}
-                    None => break Ok("the server went away".to_string()),
-                },
-            }
-        };
-        drop(screen);
-        let reason = farewell?;
-        if !reason.is_empty() {
-            println!("[{reason}]");
+        let mut stream = connect_or_start().await?;
+        // As tmux does, a server of another version is used as it is, and
+        // not replaced: its agents are working.
+        if let Some(theirs) = version().await.filter(|theirs| theirs != super::VERSION) {
+            eprintln!(
+                "vilu: the server running is vilu {theirs}, and this is {}: \
+                 vilu restart starts this one, and resumes the agents",
+                super::VERSION
+            );
+            tokio::time::sleep(Duration::from_millis(1500)).await;
         }
-        Ok(())
+        loop {
+            let reason = attached(stream).await?;
+            if reason != super::RESTARTING {
+                if !reason.is_empty() {
+                    println!("[{reason}]");
+                }
+                return Ok(());
+            }
+            stream = reconnect().await?;
+        }
     })
+}
+
+/// The server's version, when another client asks: `None` for one older
+/// than the question, which ends the connection rather than answer.
+async fn version() -> Option<String> {
+    let mut stream = connect().await.ok()?;
+    super::send(&mut stream, &ToServer::Version).await.ok()?;
+    match super::receive(&mut stream).await {
+        Ok(Some(ToClient::Text(version))) => Some(version),
+        _ => Some("older than 0.7.4".into()),
+    }
+}
+
+/// The server that follows one restarting, once it listens.
+async fn reconnect() -> Result<UnixStream> {
+    for _ in 0..500 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if let Ok(stream) = connect().await {
+            return Ok(stream);
+        }
+    }
+    Err("the server restarted, and did not come back; vilu starts it".into())
+}
+
+/// Attached on `stream` until the server lets go, and why it did.
+async fn attached(stream: UnixStream) -> Result<String> {
+    let (mut reader, mut writer) = stream.into_split();
+    let (cols, rows) = terminal::size()?;
+    let screen = Screen::enter()?;
+    super::send(&mut writer, &ToServer::Attach { cols, rows }).await?;
+
+    // Reads apart from the loop below, where a read cut short by a key
+    // would lose bytes.
+    let (heard, mut hearing) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok(Some(message)) = super::receive::<ToClient>(&mut reader).await {
+            if heard.send(message).is_err() {
+                return;
+            }
+        }
+    });
+
+    let mut events = EventStream::new();
+    let mut stdout = tokio::io::stdout();
+    let farewell: Result<String> = loop {
+        tokio::select! {
+            event = events.next() => match event {
+                Some(Ok(event)) => super::send(&mut writer, &ToServer::Event(event)).await?,
+                Some(Err(err)) => break Err(err.into()),
+                None => break Ok(String::new()),
+            },
+            message = hearing.recv() => match message {
+                Some(ToClient::Frame(bytes)) => {
+                    stdout.write_all(&bytes).await?;
+                    stdout.flush().await?;
+                }
+                Some(ToClient::Bye(reason)) => break Ok(reason),
+                Some(ToClient::Text(_) | ToClient::Error(_)) => {}
+                None => break Ok("the server went away".to_string()),
+            },
+        }
+    };
+    drop(screen);
+    farewell
 }
 
 /// Say whether the server is running, and what it holds.
@@ -84,6 +127,7 @@ pub fn list() -> Result {
                 println!("{text}");
                 Ok(())
             }
+            Some(ToClient::Error(err)) => Err(err.into()),
             _ => Err("the server did not answer".into()),
         }
     })
@@ -180,6 +224,53 @@ fn ask(message: ToServer) -> Result<String> {
             _ => Err("the server did not answer".into()),
         }
     })
+}
+
+/// `vilu restart`: a new server in place of the one running, started from
+/// this binary, as after an upgrade. Its tabs open again and their agents
+/// resume, so it waits until none is at work, unless `--now`.
+pub fn restart(args: &[String]) -> Result {
+    let now = args.iter().any(|arg| arg == "--now");
+    let exe = env::current_exe()?;
+    let mut waiting_for = String::new();
+    loop {
+        let answer = runtime()?.block_on(async {
+            let mut stream = connect()
+                .await
+                .map_err(|_| "no server running; vilu starts one")?;
+            let restart = ToServer::Restart {
+                now,
+                exe: exe.clone(),
+            };
+            super::send(&mut stream, &restart).await?;
+            Ok::<_, Box<dyn std::error::Error>>(super::receive::<ToClient>(&mut stream).await)
+        })?;
+        match answer {
+            Ok(Some(ToClient::Text(_))) => {
+                println!("restarted; the tabs and their agents are back with vilu");
+                return Ok(());
+            }
+            Ok(Some(ToClient::Error(working))) => {
+                if working != waiting_for {
+                    println!("waiting for {working} to finish (--now restarts anyway)");
+                    waiting_for = working;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            // Older than restarting: it is stopped, and this one started.
+            _ if now => {
+                kill()?;
+                runtime()?.block_on(connect_or_start())?;
+                println!("restarted; the tabs and their agents are back with vilu");
+                return Ok(());
+            }
+            _ => {
+                return Err("the server running is too old to wait for its agents; \
+                            vilu restart --now restarts it anyway, and they resume"
+                    .into());
+            }
+        }
+    }
 }
 
 /// Ask the server to stop, and every agent in it with it.

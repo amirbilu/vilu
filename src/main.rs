@@ -17,6 +17,8 @@ vilu: a vim-inspired agent multiplexer
   vilu                           attach, starting the server if needed
   vilu ls                        the tabs, and what each agent is doing
   vilu kill                      stop the server and every agent
+  vilu restart [--now]           a new server, as after an upgrade, once no
+                                 agent is working; the agents resume
 
   vilu tab new [Agent] [dir]     open a tab, here or in dir, starting Agent
   vilu tab send <tab> <text>     type text to a tab's agent, and Enter
@@ -50,9 +52,10 @@ fn main() -> ExitCode {
             Err("already in a vilu tab; :detach leaves it".into())
         }
         None => server::client::attach(),
-        Some(SERVE) => server::serve::run(),
+        Some(SERVE) => server::serve::run(&args[1..]),
         Some("ls") => server::client::list(),
         Some("kill") => server::client::kill(),
+        Some("restart") => server::client::restart(&args[1..]),
         Some("hooks") => vilu::hooks(&args[1..]),
         // As 0.7.0 had it.
         Some("install-hooks") => vilu::hooks(&[&["install".to_string()], &args[1..]].concat()),

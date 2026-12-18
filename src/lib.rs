@@ -6,6 +6,7 @@ mod app;
 mod changes;
 mod complete;
 mod config;
+pub mod crash;
 mod diff;
 mod file;
 mod git;

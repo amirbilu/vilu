@@ -1,7 +1,13 @@
 //! The background process: it runs the app, takes events from each
 //! attached client, and draws a frame for each at its own size.
 
-use std::{collections::HashMap, fs, io, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 use crossterm::{
     cursor::SetCursorStyle,
@@ -22,18 +28,23 @@ use super::{ToClient, ToServer};
 use crate::{
     Result, agent,
     app::{Action, App},
-    config,
+    config, crash,
     session::Size,
     state, ui,
 };
 
 /// Run the app in the background until told to stop. Started by a client,
-/// as `vilu __serve`.
-pub fn run() -> Result {
+/// as `vilu __serve`, or by the server it replaces, as `vilu __serve
+/// --after`, to begin once that one has gone.
+pub fn run(args: &[String]) -> Result {
     // A session of its own, so closing the terminal it was started from
     // doesn't reach it. It fails only for a process that already leads one,
     // which is as good.
     let _ = rustix::process::setsid();
+    crash::install();
+    if args.first().is_some_and(|arg| arg == AFTER) {
+        after();
+    }
     // A skill installed by an older vilu says what this one does.
     crate::skill::refresh();
     // Claude Code's hooks, for the tabs to hand it. Without them, tabs
@@ -100,6 +111,8 @@ async fn serve() -> Result {
     // At most this often a frame is drawn, however fast things change.
     let mut tick = interval(Duration::from_millis(16));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // The binary to start in this one's place, on `vilu restart`.
+    let mut next: Option<PathBuf> = None;
 
     loop {
         let stale = clients
@@ -119,7 +132,15 @@ async fn serve() -> Result {
             },
             Some((id, said)) = hearing.recv() => {
                 let action = match said {
-                    Some(said) => hear(&mut app, &mut clients, id, said),
+                    // A command such as `vilu ls` waits for its answer:
+                    // it is told what went wrong instead.
+                    Some(said) => crash::guard(|| hear(&mut app, &mut clients, id, said))
+                        .unwrap_or_else(|| {
+                            if let Some(client) = clients.get(&id) {
+                                tell(&client.out, &ToClient::Error(crash::told()));
+                            }
+                            bug(&mut app)
+                        }),
                     None => {
                         clients.remove(&id);
                         app.detach(id);
@@ -146,38 +167,47 @@ async fn serve() -> Result {
                         }
                     }
                     Action::Stop => break,
+                    Action::Restart(exe) => {
+                        next = Some(exe);
+                        break;
+                    }
                 }
                 ring(&mut app, &mut clients, false);
             }
             Some((terminal, event)) = saying.recv() => {
                 let rang = matches!(event, alacritty_terminal::event::Event::Bell);
-                if app.on_term_event(terminal, event) == Action::Redraw {
+                let action = crash::guard(|| app.on_term_event(terminal, event))
+                    .unwrap_or_else(|| bug(&mut app));
+                if action == Action::Redraw {
                     mark_stale(&mut clients);
                 }
                 ring(&mut app, &mut clients, rang);
             }
             Some(news) = hearing_news.recv() => {
-                if app.on_news(news) {
+                if crash::guard(|| app.on_news(news)).unwrap_or_else(|| bug(&mut app) == Action::Redraw) {
                     mark_stale(&mut clients);
                 }
             }
             _ = slow.tick() => {
-                let now = app.saved();
-                if let Some(file) = state.as_deref().filter(|_| now != saved) {
-                    state::save(file, &now);
-                    saved = now;
-                }
-                let written = config::modified();
-                if written != config_written {
-                    config_written = written;
-                    app.set_config(config::load());
-                    mark_stale(&mut clients);
-                }
-                if app.tick() {
+                let slow = crash::guard(|| {
+                    let now = app.saved();
+                    if let Some(file) = state.as_deref().filter(|_| now != saved) {
+                        state::save(file, &now);
+                        saved = now;
+                    }
+                    let written = config::modified();
+                    let read = written != config_written;
+                    if read {
+                        config_written = written;
+                        app.set_config(config::load());
+                    }
+                    app.tick() || read
+                });
+                if slow.unwrap_or_else(|| bug(&mut app) == Action::Redraw) {
                     mark_stale(&mut clients);
                 }
             }
-            _ = tick.tick(), if stale => draw(&app, &mut clients),
+            _ = tick.tick(), if stale => draw(&mut app, &mut clients),
         }
     }
 
@@ -189,15 +219,64 @@ async fn serve() -> Result {
         state::save(file, &app.saved());
     }
     let _ = fs::remove_file(&path);
+    // Started now, it takes over once this process has gone, and with it
+    // the agents: they can't be resumed while they still run here.
+    let bye = match &next {
+        Some(exe) => match start(exe, &path) {
+            Ok(()) => super::RESTARTING.to_string(),
+            Err(err) => format!("the server stopped, and could not start again: {err}"),
+        },
+        None => "the server stopped".to_string(),
+    };
     let writers: Vec<_> = clients
         .into_values()
         .map(|client| {
-            tell(&client.out, &ToClient::Bye("the server stopped".into()));
+            tell(&client.out, &ToClient::Bye(bye.clone()));
             client.writer
         })
         .collect();
     let _ = timeout(Duration::from_secs(1), join_all(writers)).await;
     Ok(())
+}
+
+/// What a server started by the one it replaces is told: wait for it.
+const AFTER: &str = "--after";
+
+/// Start `exe` as the server to follow this one, with what it says going
+/// where a client starts one's would. Its input is a pipe whose other end
+/// this process holds till it ends, closed then by the system however it
+/// ends: the new server waits to read the end of it.
+fn start(exe: &Path, socket: &Path) -> io::Result<()> {
+    let (reader, writer) = io::pipe()?;
+    Command::new(exe)
+        .arg(crate::SERVE)
+        .arg(AFTER)
+        .stdin(reader)
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(socket.with_file_name("server.log"))?)
+        .spawn()?;
+    // Held till this process ends; the pipe's ends are not passed on to
+    // what it starts.
+    std::mem::forget(writer);
+    Ok(())
+}
+
+/// Until the server before has gone, which ends its pipe on our input, or
+/// ten seconds.
+fn after() {
+    let (gone, going) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        let _ = gone.send(());
+    });
+    let _ = going.recv_timeout(Duration::from_secs(10));
+}
+
+/// What follows a panic caught in the loop: everyone is told, and the
+/// screen is drawn again, as what was drawn may be half done.
+fn bug(app: &mut App) -> Action {
+    app.tell_all(&crash::told());
+    Action::Redraw
 }
 
 /// Ring every client's terminal with its next frame, if a program rang or
@@ -294,6 +373,24 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
             Action::Nothing
         }
         ToServer::Kill => Action::Stop,
+        ToServer::Version => {
+            if let Some(client) = clients.get(&id) {
+                tell(&client.out, &ToClient::Text(super::VERSION.into()));
+            }
+            Action::Nothing
+        }
+        ToServer::Restart { now, exe } => {
+            let working = app.working();
+            let Some(client) = clients.get(&id) else {
+                return Action::Nothing;
+            };
+            if !now && !working.is_empty() {
+                tell(&client.out, &ToClient::Error(working.join(", ")));
+                return Action::Nothing;
+            }
+            tell(&client.out, &ToClient::Text(super::RESTARTING.into()));
+            Action::Restart(exe)
+        }
         ToServer::SetState { tab, state, said } => app.set_state(tab, state, said),
         ToServer::Session { tab, session } => app.set_session(tab, session),
         ToServer::Doing { tab, cwd, editing } => app.set_doing(tab, cwd, editing),
@@ -376,45 +473,70 @@ fn tell(out: &mpsc::Sender<Vec<u8>>, message: &ToClient) -> bool {
 }
 
 /// Draw a frame for every client that needs one and has taken the last.
-fn draw(app: &App, clients: &mut HashMap<usize, Client>) {
+/// One whose frame hit a bug is drawn whole next time, from a clear screen.
+fn draw(app: &mut App, clients: &mut HashMap<usize, Client>) {
+    let mut failed = false;
     for (&id, client) in clients.iter_mut() {
-        // A client still writing its last frame gets the newest state once
-        // it has caught up, not every frame in between.
-        let caught_up = client.out.capacity() == client.out.max_capacity();
-        let Some(display) = client.display.as_mut() else {
-            continue;
+        if crash::guard(|| draw_one(app, id, client)).is_none() {
+            failed = true;
+            if let Some(display) = client.display.as_mut() {
+                let area = display.terminal.get_frame().area();
+                match Display::new(area.width, area.height) {
+                    Ok(fresh) => {
+                        *display = Display {
+                            stale: false,
+                            ..fresh
+                        }
+                    }
+                    Err(_) => display.stale = false,
+                }
+            }
+        }
+    }
+    // Said with the next frame: drawn again now, the same bug would only
+    // be hit again.
+    if failed {
+        bug(app);
+    }
+}
+
+fn draw_one(app: &App, id: usize, client: &mut Client) {
+    // A client still writing its last frame gets the newest state once
+    // it has caught up, not every frame in between.
+    let caught_up = client.out.capacity() == client.out.max_capacity();
+    let Some(display) = client.display.as_mut() else {
+        return;
+    };
+    if !display.stale || !caught_up {
+        return;
+    }
+    if display
+        .terminal
+        .draw(|frame| ui::draw(frame, app, id))
+        .is_err()
+    {
+        return;
+    }
+    let mut bytes = std::mem::take(display.terminal.backend_mut().writer_mut());
+    if std::mem::take(&mut display.bell) {
+        bytes.push(0x07);
+    }
+    let block = app.view(id).is_some_and(|view| !view.typing());
+    if display.block != Some(block) {
+        let shape = if block {
+            SetCursorStyle::SteadyBlock
+        } else {
+            SetCursorStyle::DefaultUserShape
         };
-        if !display.stale || !caught_up {
-            continue;
-        }
-        if display
-            .terminal
-            .draw(|frame| ui::draw(frame, app, id))
-            .is_err()
-        {
-            continue;
-        }
-        let mut bytes = std::mem::take(display.terminal.backend_mut().writer_mut());
-        if std::mem::take(&mut display.bell) {
-            bytes.push(0x07);
-        }
-        let block = app.view(id).is_some_and(|view| !view.typing());
-        if display.block != Some(block) {
-            let shape = if block {
-                SetCursorStyle::SteadyBlock
-            } else {
-                SetCursorStyle::DefaultUserShape
-            };
-            // Writing to a Vec cannot fail.
-            let _ = crossterm::queue!(bytes, shape);
-        }
-        // A frame not queued is drawn again: what it changed is still to
-        // reach the client.
-        let sent = bytes.is_empty() || tell(&client.out, &ToClient::Frame(bytes));
-        display.stale = !sent;
-        if sent {
-            display.block = Some(block);
-        }
+        // Writing to a Vec cannot fail.
+        let _ = crossterm::queue!(bytes, shape);
+    }
+    // A frame not queued is drawn again: what it changed is still to
+    // reach the client.
+    let sent = bytes.is_empty() || tell(&client.out, &ToClient::Frame(bytes));
+    display.stale = !sent;
+    if sent {
+        display.block = Some(block);
     }
 }
 

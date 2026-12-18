@@ -71,6 +71,8 @@ pub enum Action {
     Refresh,
     /// Stop the server.
     Stop,
+    /// Stop the server, and start this binary in its place.
+    Restart(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2311,6 +2313,23 @@ impl App {
             lines.pop();
         }
         Ok(lines.join("\n"))
+    }
+
+    /// The tabs whose agent is at work, by number and name, as `1 api`.
+    pub fn working(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.state == Some(State::Working))
+            .map(|(at, tab)| format!("{} {}", at + 1, tab.name))
+            .collect()
+    }
+
+    /// Say `message` to everyone attached, on their command line.
+    pub fn tell_all(&mut self, message: &str) {
+        for view in self.views.values_mut() {
+            view.message = Some(message.to_string());
+        }
     }
 
     pub fn summary(&self) -> String {

@@ -626,3 +626,77 @@ async fn a_tab_follows_its_shell_to_another_folder() {
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
 }
+
+#[tokio::test]
+async fn restart_waits_for_the_agents_then_a_new_server_reopens_the_tabs() {
+    let socket = socket("restart");
+    let mut server = Server::start(&socket, "echo ready; exec sh");
+    let mut window = first_tab(&socket, 80, 16).await;
+    frames_until(&mut window, "ready").await;
+
+    // A server of this version says so, as a client asks before attaching.
+    let mut asking = UnixStream::connect(&socket).await.unwrap();
+    send(&mut asking, &ToServer::Version).await.unwrap();
+    let answer = receive::<ToClient>(&mut asking).await.unwrap();
+    assert_eq!(
+        answer,
+        Some(ToClient::Text(env!("CARGO_PKG_VERSION").into()))
+    );
+
+    // While the tab's agent works, restart waits for it.
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "working"])
+            .status
+            .success()
+    );
+    let restart = Command::new(BINARY)
+        .arg("restart")
+        .env("VILU_SOCKET", &socket)
+        .env_remove("VILU_TAB")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sleep(Duration::from_millis(1500));
+    assert!(server.0.try_wait().unwrap().is_none(), "it did not wait");
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "done"])
+            .status
+            .success()
+    );
+    let restart = restart.wait_with_output().unwrap();
+    let said = text(&restart);
+    assert!(restart.status.success(), "{said}");
+    assert!(said.contains("waiting for 1 "), "{said}");
+
+    // The window hears why, to attach again; the old server goes, and the
+    // new one has the tab back.
+    let last = last_message(&mut window).await;
+    assert_eq!(last, Some(ToClient::Bye("restarting".into())));
+    assert!(server.exits(), "the old server did not stop");
+    let start = Instant::now();
+    while !text(&run(&socket, &["ls"])).contains("1 tab(s)") {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{}",
+            text(&run(&socket, &["ls"]))
+        );
+        sleep(Duration::from_millis(50));
+    }
+    let ls = text(&run(&socket, &["ls"]));
+    assert!(!ls.contains(&format!("server {},", server.0.id())), "{ls}");
+
+    // --now does not wait.
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "working"])
+            .status
+            .success()
+    );
+    assert!(run(&socket, &["restart", "--now"]).status.success());
+    assert!(
+        run(&socket, &["kill"]).status.success() || {
+            sleep(Duration::from_millis(500));
+            run(&socket, &["kill"]).status.success()
+        }
+    );
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}

@@ -22,6 +22,13 @@ use crate::{app::State, state::Session};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+/// This vilu's version, which a client compares with its server's.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Why a server says goodbye on `vilu restart`: an attached client hearing
+/// it waits for the next server and attaches to it.
+pub const RESTARTING: &str = "restarting";
+
 /// What a client says to the server.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToServer {
@@ -65,6 +72,14 @@ pub enum ToServer {
     /// `vilu tab capture`: the text on a tab's screen, and with `history`
     /// what scrolled off it, as [`ToClient::Text`].
     TabCapture { tab: String, history: bool },
+    /// The server's version, as [`ToClient::Text`]. A server older than
+    /// this message closes the socket instead.
+    Version,
+    /// `vilu restart`: stop, and start `exe`, the client's own binary, in
+    /// its place, which opens the tabs again and resumes their agents.
+    /// Unless `now`, while an agent works it is refused with
+    /// [`ToClient::Error`] naming the tabs, to be asked again.
+    Restart { now: bool, exe: PathBuf },
 }
 
 /// What the server says to a client.
