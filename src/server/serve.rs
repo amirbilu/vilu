@@ -36,6 +36,13 @@ pub fn run() -> Result {
     let _ = rustix::process::setsid();
     // A skill installed by an older vilu says what this one does.
     crate::skill::refresh();
+    // Claude Code's hooks, for the tabs to hand it. Without them, tabs
+    // still work; they only can't tell what it is doing.
+    if let Some(dir) = crate::hooks::plugin_dir()
+        && let Err(err) = crate::hooks::write_plugin(&dir)
+    {
+        eprintln!("vilu: {}: {err}", dir.display());
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

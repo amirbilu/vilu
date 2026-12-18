@@ -590,14 +590,26 @@ impl App {
             size,
             self.agent.clone(),
             Some(cwd.clone()),
-            // Where `vilu set-state` reports to, from anything run in the tab.
-            vec![
+            // Where `vilu set-state` reports to, from anything run in the
+            // tab; and the hooks that report, for a Claude Code started in it.
+            [
                 ("VILU_TAB".into(), id.to_string()),
                 (
                     "VILU_SOCKET".into(),
                     crate::server::socket().to_string_lossy().into_owned(),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                crate::hooks::plugin_dir()
+                    .filter(|dir| dir.is_dir())
+                    .map(|dir| {
+                        let before = std::env::var("CLAUDE_CODE_PLUGIN_DIRS").ok();
+                        let dirs = crate::hooks::plugin_dirs(before.as_deref(), &dir);
+                        ("CLAUDE_CODE_PLUGIN_DIRS".into(), dirs)
+                    }),
+            )
+            .collect(),
             self.events.clone(),
         )?;
         self.tabs.push(Tab {
@@ -2268,7 +2280,7 @@ impl App {
         if !tab.hooked {
             return Err(format!(
                 "tab {name}'s agent has not said what it is doing; \
-                 vilu hooks install claude, or codex"
+                 for codex, vilu hooks install codex"
             ));
         }
         let state = match tab.state {

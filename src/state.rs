@@ -27,11 +27,16 @@ pub struct Session {
 
 /// `$XDG_STATE_HOME/vilu/tabs`, else `~/.local/state/vilu/tabs`.
 pub fn file() -> Option<PathBuf> {
+    Some(folder()?.join("tabs"))
+}
+
+/// `$XDG_STATE_HOME/vilu`, else `~/.local/state/vilu`: what vilu keeps.
+pub fn folder() -> Option<PathBuf> {
     let base = env::var_os("XDG_STATE_HOME")
         .filter(|base| !base.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))?;
-    Some(base.join("vilu").join("tabs"))
+    Some(base.join("vilu"))
 }
 
 /// What was saved, if anything was.

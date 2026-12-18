@@ -26,8 +26,8 @@ vilu: a vim-inspired agent multiplexer
   vilu tab close <tab>           close it, if nothing runs there; -f anyway
   vilu tab list                  as vilu ls
 
-  vilu hooks install <agent>     claude or codex: tabs know what it does,
-                                 and it resumes after a reboot
+  vilu hooks install codex       tabs know what Codex does, and it resumes
+                                 after a reboot; Claude Code needs none
   vilu hooks uninstall <agent>
 
   vilu skill install             teach the agents vilu's tab commands, so
