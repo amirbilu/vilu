@@ -64,6 +64,8 @@ FROM A SHELL
                  until tab 2's agent is done; exits 2 if it needs you
   vilu tab close 2
                  close tab 2; -f if something runs there
+  vilu tab capture 2
+                 the text on tab 2's screen; -a with its history
   vilu hooks install claude|codex
                  let tabs know when an agent waits or is done,
                  and resume it after a reboot

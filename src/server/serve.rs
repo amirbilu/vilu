@@ -318,6 +318,16 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
             }
             Action::Redraw
         }
+        ToServer::TabCapture { tab, history } => {
+            if let Some(client) = clients.get(&id) {
+                let answer = app.tab_capture(&tab, history);
+                tell(
+                    &client.out,
+                    &answer.map_or_else(ToClient::Error, ToClient::Text),
+                );
+            }
+            Action::Nothing
+        }
         ToServer::TabState { tab } => {
             if let Some(client) = clients.get(&id) {
                 let answer = app.tab_state(&tab);

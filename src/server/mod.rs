@@ -62,6 +62,9 @@ pub enum ToServer {
     TabNew { agent: String, dir: PathBuf },
     /// `vilu tab close`: as `:q`, or as `:q!` with `force`.
     TabClose { tab: String, force: bool },
+    /// `vilu tab capture`: the text on a tab's screen, and with `history`
+    /// what scrolled off it, as [`ToClient::Text`].
+    TabCapture { tab: String, history: bool },
 }
 
 /// What the server says to a client.

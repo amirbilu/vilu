@@ -89,7 +89,7 @@ pub fn list() -> Result {
     })
 }
 
-/// `vilu tab send|wait|list`: the tabs, from outside them, as a script or
+/// `vilu tab send|wait|capture|list`: the tabs, from outside them, as a script or
 /// another tab's agent would.
 pub fn tab(args: &[String]) -> Result {
     match (args.first().map(String::as_str), args.get(1)) {
@@ -107,6 +107,15 @@ pub fn tab(args: &[String]) -> Result {
             .map(|_| ())
         }
         (Some("wait"), Some(tab)) => wait(tab),
+        (Some("capture"), Some(tab)) => {
+            let history = args[2..].iter().any(|arg| arg == "-a" || arg == "--all");
+            let text = ask(ToServer::TabCapture {
+                tab: tab.clone(),
+                history,
+            })?;
+            println!("{text}");
+            Ok(())
+        }
         (Some("new"), _) => {
             // `[Agent] [dir]`: an agent's name starts with a capital, or
             // is a known one's where no folder has that name.
@@ -133,7 +142,7 @@ pub fn tab(args: &[String]) -> Result {
             })
             .map(|_| ())
         }
-        _ => Err("tab new|send|wait|close|list; vilu --help says how".into()),
+        _ => Err("tab new|send|wait|capture|close|list; vilu --help says how".into()),
     }
 }
 

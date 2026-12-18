@@ -2282,6 +2282,25 @@ impl App {
         ))
     }
 
+    /// `vilu tab capture`: the text on tab `name`'s screen as its program
+    /// left it, without the blank lines under it; with `history`, what
+    /// scrolled off the top too.
+    pub fn tab_capture(&self, name: &str, history: bool) -> Result<String, String> {
+        let terminal = &self
+            .tab(self.tab_named(name)?)
+            .ok_or("no such tab")?
+            .terminal;
+        let (_, _, top) = terminal.cursor();
+        let first = if history { 0 } else { top };
+        let mut lines: Vec<String> = (first..terminal.line_count())
+            .map(|row| terminal.line_text(row))
+            .collect();
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        Ok(lines.join("\n"))
+    }
+
     pub fn summary(&self) -> String {
         let pid = std::process::id();
         let up = self.started.elapsed().as_secs();

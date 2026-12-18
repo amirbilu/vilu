@@ -78,6 +78,7 @@ Agents can be driven from a script, or from another agent:
 vilu tab new Codex ~/api                           # prints the new tab's number
 vilu tab send 2 "Review the uncommitted changes"   # tab 2, or its folder's name
 vilu tab wait 2    # until it's done, then a line of what it said; exits 2 if it needs you
+vilu tab capture 2 # the text on its screen; -a with what scrolled off
 vilu tab close 2   # -f if something still runs there
 ```
 

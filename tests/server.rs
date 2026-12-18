@@ -495,6 +495,54 @@ async fn an_agent_sets_its_state_from_its_tab_or_its_progress_bar() {
 }
 
 #[tokio::test]
+async fn an_agent_reports_its_status_with_osc_7501_and_its_screen_is_captured() {
+    let socket = socket("osc7501");
+    // The program asks whether the terminal hears OSC 7501, shows what came
+    // back, then reports as Claude Code does, a step per Enter.
+    let mut server = Server::start(
+        &socket,
+        "stty raw -echo; printf '\\033]7501;?\\007'; \
+         r=$(dd bs=1 count=10 2>/dev/null | od -An -c | tr -d ' \\n'); stty sane; \
+         echo \"reply:$r\"; printf '\\033]7501;state=working\\007'; read _; \
+         printf '\\033]7501;state=blocked:kind=permission:msg=QWxsb3cgQmFzaD8\\007'; read _; \
+         printf '\\033]7501;state=idle\\007'; cat",
+    );
+    let mut window = first_tab(&socket, 80, 16).await;
+    frames_until(&mut window, "reply:033]7501;?033\\").await;
+    let ls = |socket: &Path| text(&run(socket, &["ls"]));
+    let until = |socket: &Path, wanted: &str, there: bool| {
+        let start = Instant::now();
+        while ls(socket).contains(wanted) != there {
+            assert!(start.elapsed() < Duration::from_secs(5), "{}", ls(socket));
+            sleep(Duration::from_millis(20));
+        }
+    };
+    until(&socket, "working", true);
+    // The screen as text, without the blank rows under it.
+    let captured = text(&run(&socket, &["tab", "capture", "1"]));
+    assert_eq!(captured.trim_end(), "reply:033]7501;?033\\", "{captured}");
+    assert!(!text(&run(&socket, &["tab", "capture", "9"])).contains("reply"));
+
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    until(&socket, "Allow Bash?", true);
+    assert!(ls(&socket).contains("waiting"));
+    // Waited on, it needs you: 2, and why.
+    let waited = run(&socket, &["tab", "wait", "1"]);
+    assert_eq!(waited.status.code(), Some(2));
+    assert!(text(&waited).contains("Allow Bash?"));
+
+    // Idle: neither working nor waiting, and nothing is said.
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    until(&socket, "waiting", false);
+    assert!(!ls(&socket).contains("Allow Bash?"));
+    assert!(run(&socket, &["tab", "wait", "1"]).status.success());
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[tokio::test]
 async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
     let socket = socket("notify");
     let mut server = Server::start(&socket, "sleep 1; printf '\\033]9;done\\007'; cat");

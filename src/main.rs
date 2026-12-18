@@ -21,6 +21,8 @@ vilu: a vim-inspired agent multiplexer
   vilu tab new [Agent] [dir]     open a tab, here or in dir, starting Agent
   vilu tab send <tab> <text>     type text to a tab's agent, and Enter
   vilu tab wait <tab>            until its agent is done; 2 if it needs you
+  vilu tab capture <tab> [-a]    the text on its screen; -a with what
+                                 scrolled off the top
   vilu tab close <tab>           close it, if nothing runs there; -f anyway
   vilu tab list                  as vilu ls
 
