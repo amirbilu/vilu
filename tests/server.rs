@@ -98,6 +98,31 @@ impl Server {
     }
 }
 
+/// Another server for the tabs the one at `socket` keeps, listening at
+/// `at`: what it said once it left.
+fn serve_again(socket: &Path, at: &Path) -> Output {
+    let folder = socket.parent().unwrap();
+    let mut server = Command::new(BINARY)
+        .arg("__serve")
+        .env("VILU_SOCKET", at)
+        .env("XDG_STATE_HOME", folder)
+        .env("XDG_CONFIG_HOME", folder)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // One that stays, where it should have left, is stopped: the test
+    // fails on what it said, and does not wait for it for ever.
+    let start = Instant::now();
+    while server.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = server.kill();
+        }
+        sleep(Duration::from_millis(20));
+    }
+    server.wait_with_output().unwrap()
+}
+
 /// A window attached at this size.
 async fn attach(socket: &Path, cols: u16, rows: u16) -> UnixStream {
     let mut window = UnixStream::connect(socket).await.unwrap();
@@ -214,7 +239,7 @@ async fn a_window_attaches_and_is_told_when_the_server_stops() {
     assert!(text(&run(&socket, &["ls"])).contains("1 client(s) attached, 1 tab(s)"));
 
     // A second server finds the first and leaves.
-    assert!(text(&run(&socket, &["__serve"])).contains("already running"));
+    assert!(text(&serve_again(&socket, &socket)).contains("already running"));
 
     assert!(run(&socket, &["kill"]).status.success());
     let last = last_message(&mut window).await;
@@ -559,6 +584,118 @@ async fn a_notification_out_of_sight_marks_its_tab_and_rings_the_client() {
     assert!(run(&socket, &["kill"]).status.success());
     assert!(server.exits());
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn there_is_one_server_for_the_saved_tabs_and_it_puts_its_socket_back() {
+    let socket = socket("only");
+    let folder = socket.parent().unwrap().to_path_buf();
+    let mut server = Server::start(&socket, "cat");
+
+    // By another socket it would not find the first, and would open the
+    // same tabs: what vilu keeps is locked, so it leaves.
+    let other = folder.join("other");
+    let second = serve_again(&socket, &other);
+    assert!(!second.status.success());
+    assert!(
+        text(&second).contains("already running"),
+        "{}",
+        text(&second)
+    );
+    assert!(!other.exists());
+
+    // The socket taken away, as by what tidies /tmp: the server is reached
+    // again, and a server started meanwhile has not taken its place.
+    std::fs::remove_file(&socket).unwrap();
+    assert!(text(&serve_again(&socket, &socket)).contains("already running"));
+    let start = Instant::now();
+    while !text(&run(&socket, &["ls"])).contains("0 tab(s)") {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the socket was not put back"
+        );
+        sleep(Duration::from_millis(50));
+    }
+    let ls = text(&run(&socket, &["ls"]));
+    assert!(ls.contains(&format!("server {},", server.0.id())), "{ls}");
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[tokio::test]
+async fn a_server_told_to_stop_by_the_system_says_so_and_keeps_its_tabs() {
+    let socket = socket("signal");
+    let folder = socket.parent().unwrap().to_path_buf();
+    let mut server = Server::start(&socket, "echo ready; cat");
+    let mut window = first_tab(&socket, 80, 16).await;
+    frames_until(&mut window, "ready").await;
+    // Saved, as it is twice a second.
+    let state = folder.join("vilu/tabs");
+    let start = Instant::now();
+    while !std::fs::read_to_string(&state).is_ok_and(|tabs| tabs.lines().count() == 2) {
+        assert!(start.elapsed() < Duration::from_secs(5), "not saved");
+        sleep(Duration::from_millis(50));
+    }
+    let saved = std::fs::read_to_string(&state).unwrap();
+
+    // As a shutdown does, and `kill` with no more said.
+    let pid = server.0.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let last = last_message(&mut window).await;
+    assert_eq!(last, Some(ToClient::Bye("the server stopped".into())));
+    assert!(server.exits(), "the server did not stop");
+    assert!(!socket.exists());
+    // The tab is there to open again.
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), saved);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn of_two_servers_started_at_once_one_stays() {
+    let socket = socket("race");
+    let folder = socket.parent().unwrap().to_path_buf();
+    use std::os::unix::fs::DirBuilderExt;
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&folder).unwrap();
+    let start = || {
+        Server(
+            Command::new(BINARY)
+                .arg("__serve")
+                .env("VILU_SOCKET", &socket)
+                .env("XDG_STATE_HOME", &folder)
+                .env("XDG_CONFIG_HOME", &folder)
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let (mut one, mut two) = (start(), start());
+    let began = Instant::now();
+    let (mut stayed, left) = loop {
+        assert!(began.elapsed() < Duration::from_secs(5), "neither left");
+        if one.0.try_wait().unwrap().is_some() {
+            break (two, one);
+        }
+        if two.0.try_wait().unwrap().is_some() {
+            break (one, two);
+        }
+        sleep(Duration::from_millis(20));
+    };
+    drop(left);
+    // The one that stayed is the one that answers.
+    let ls = text(&run(&socket, &["ls"]));
+    assert!(ls.contains(&format!("server {},", stayed.0.id())), "{ls}");
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(stayed.exits());
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[tokio::test]

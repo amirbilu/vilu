@@ -20,7 +20,7 @@ use alacritty_terminal::{
     index::{Column, Line},
     sync::FairMutex,
     term::{
-        Config, TermMode,
+        Config, MIN_COLUMNS, MIN_SCREEN_LINES, TermMode,
         cell::{Cell, Flags},
     },
     tty,
@@ -59,6 +59,15 @@ pub struct Size {
 }
 
 impl Size {
+    /// No smaller than the emulator can be: narrower than a wide
+    /// character, it never finishes fitting a line that has one.
+    fn least(self) -> Size {
+        Size {
+            cols: self.cols.max(MIN_COLUMNS as u16),
+            rows: self.rows.max(MIN_SCREEN_LINES as u16),
+        }
+    }
+
     fn window(self) -> WindowSize {
         WindowSize {
             num_cols: self.cols,
@@ -159,6 +168,7 @@ impl Terminal {
         env: Vec<(String, String)>,
         events: Events,
     ) -> io::Result<Terminal> {
+        let size = size.least();
         let proxy = Proxy { id, events };
         let options = tty::Options {
             shell: Some(tty::Shell::new(program, args)),
@@ -203,6 +213,7 @@ impl Terminal {
             id: 0,
             events: mpsc::unbounded_channel().0,
         };
+        let size = size.least();
         let mut term = Term::new(Config::default(), &size, proxy);
         Processor::<StdSyncHandler>::new().advance(&mut term, output.as_bytes());
         Terminal {
@@ -247,7 +258,11 @@ impl Terminal {
     }
 
     pub fn resize(&mut self, size: Size) {
-        if size == self.size || size.cols == 0 || size.rows == 0 {
+        if size.cols == 0 || size.rows == 0 {
+            return;
+        }
+        let size = size.least();
+        if size == self.size {
             return;
         }
         self.size = size;
@@ -829,6 +844,79 @@ fn folder_of(pid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whatever_a_program_prints_is_heard_and_drawn() {
+        use crate::chance::Chance;
+        // What escapes are made of, and what is heard in them here.
+        let parts: [&[u8]; 22] = [
+            b"\x1b",
+            b"]",
+            b"[",
+            b"\x07",
+            b"\x1b\\",
+            b";",
+            b"?",
+            b"7501",
+            b"9;4;",
+            b"7;",
+            b"777;",
+            b"file://",
+            b"state=",
+            b"working",
+            b"=",
+            b"1",
+            b"99999999999",
+            b"\r\n",
+            b"m",
+            b"H",
+            "\u{6f22}\u{1f642}".as_bytes(),
+            b"\xff\x80",
+        ];
+        for seed in 1..=300 {
+            let mut chance = Chance::new(seed);
+            let mut bytes = Vec::new();
+            for _ in 0..chance.below(200) {
+                match chance.one_in(3) {
+                    true => bytes.push(chance.below(256) as u8),
+                    false => bytes.extend_from_slice(chance.pick(&parts)),
+                }
+            }
+            let mut osc = Osc::default();
+            for &byte in &bytes {
+                osc.feed(byte);
+            }
+            let size = *chance.pick(&[(80, 24), (10, 3), (2, 1), (1, 1)]);
+            let size = Size {
+                cols: size.0,
+                rows: size.1,
+            };
+            let mut terminal = Terminal::showing(size, &String::from_utf8_lossy(&bytes));
+            for (cols, rows) in [(3, 2), (1, 1), (120, 40)] {
+                terminal.resize(Size { cols, rows });
+                let area = Rect::new(0, 0, chance.below(130) as u16, chance.below(45) as u16);
+                let mut buf = Buffer::empty(Rect::new(0, 0, 130, 45));
+                terminal.draw(&mut buf, area);
+                terminal.render(&mut buf, area, chance.below(terminal.line_count() + 2));
+                for row in 0..terminal.line_count() + 2 {
+                    terminal.line_text(row);
+                }
+                let _ = (terminal.cursor(), terminal.progress(), terminal.reports());
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_is_never_narrower_than_a_wide_character() {
+        // One column wide, the emulator went on fitting this line for ever,
+        // taking memory as it went.
+        let mut terminal = Terminal::showing(Size { cols: 10, rows: 2 }, "a漢字🙂b");
+        terminal.resize(Size { cols: 1, rows: 1 });
+        assert_eq!(terminal.size, Size { cols: 2, rows: 1 });
+        assert_eq!(terminal.line_text(0), "a");
+        let narrow = Terminal::showing(Size { cols: 1, rows: 1 }, "漢");
+        assert_eq!(narrow.size.cols, 2);
+    }
 
     #[test]
     fn the_screen_is_copied_with_its_colors_and_cursor() {

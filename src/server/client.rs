@@ -119,18 +119,8 @@ async fn attached(stream: UnixStream) -> Result<String> {
 
 /// Say whether the server is running, and what it holds.
 pub fn list() -> Result {
-    runtime()?.block_on(async {
-        let mut stream = connect().await.map_err(|_| "no server running")?;
-        super::send(&mut stream, &ToServer::List).await?;
-        match super::receive(&mut stream).await? {
-            Some(ToClient::Text(text)) => {
-                println!("{text}");
-                Ok(())
-            }
-            Some(ToClient::Error(err)) => Err(err.into()),
-            _ => Err("the server did not answer".into()),
-        }
-    })
+    println!("{}", ask(ToServer::List)?);
+    Ok(())
 }
 
 /// `vilu tab send|wait|capture|list`: the tabs, from outside them, as a script or
@@ -213,16 +203,52 @@ fn wait(tab: &str) -> Result {
     }
 }
 
+/// How long the server is waited for. It answers between two frames, so
+/// one that has not by now is stuck, and a script waiting on it would
+/// wait with no end.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The server's process, to name when it is stuck.
+fn process(stream: &UnixStream) -> Option<i32> {
+    stream.peer_cred().ok().and_then(|cred| cred.pid())
+}
+
+/// What `asked` of the server comes to, unless it takes longer than
+/// `patience`. Nothing more can be asked of a server that is stuck, so its
+/// process is named, to be stopped by hand.
+async fn within<T>(
+    server: Option<i32>,
+    patience: Duration,
+    asked: impl Future<Output = T>,
+) -> Result<T> {
+    tokio::time::timeout(patience, asked).await.map_err(|_| {
+        match server {
+            Some(pid) => format!(
+                "the server is not answering; `kill {pid}` stops it, \
+                 and vilu starts another with the tabs it had"
+            ),
+            None => "the server is not answering".to_string(),
+        }
+        .into()
+    })
+}
+
+/// Send the server `message` on `stream`, and what it answers.
+async fn answer(stream: &mut UnixStream, message: &ToServer) -> Result<String> {
+    super::send(stream, message).await?;
+    match super::receive(stream).await? {
+        Some(ToClient::Text(text)) => Ok(text),
+        Some(ToClient::Error(err)) => Err(err.into()),
+        _ => Err("the server did not answer".into()),
+    }
+}
+
 /// Send the server `message`, and what it answers.
 fn ask(message: ToServer) -> Result<String> {
     runtime()?.block_on(async {
         let mut stream = connect().await.map_err(|_| "no server running")?;
-        super::send(&mut stream, &message).await?;
-        match super::receive(&mut stream).await? {
-            Some(ToClient::Text(text)) => Ok(text),
-            Some(ToClient::Error(err)) => Err(err.into()),
-            _ => Err("the server did not answer".into()),
-        }
+        let server = process(&stream);
+        within(server, PATIENCE, answer(&mut stream, &message)).await?
     })
 }
 
@@ -242,8 +268,12 @@ pub fn restart(args: &[String]) -> Result {
                 now,
                 exe: exe.clone(),
             };
-            super::send(&mut stream, &restart).await?;
-            Ok::<_, Box<dyn std::error::Error>>(super::receive::<ToClient>(&mut stream).await)
+            let server = process(&stream);
+            within(server, PATIENCE, async {
+                super::send(&mut stream, &restart).await?;
+                Ok::<_, Box<dyn std::error::Error>>(super::receive::<ToClient>(&mut stream).await)
+            })
+            .await?
         })?;
         match answer {
             Ok(Some(ToClient::Text(_))) => {
@@ -277,10 +307,14 @@ pub fn restart(args: &[String]) -> Result {
 pub fn kill() -> Result {
     runtime()?.block_on(async {
         let mut stream = connect().await.map_err(|_| "no server running")?;
-        super::send(&mut stream, &ToServer::Kill).await?;
-        // It closes the socket once it has stopped.
-        while let Ok(Some(_)) = super::receive::<ToClient>(&mut stream).await {}
-        Ok(())
+        let server = process(&stream);
+        within(server, PATIENCE, async {
+            super::send(&mut stream, &ToServer::Kill).await?;
+            // It closes the socket once it has stopped.
+            while let Ok(Some(_)) = super::receive::<ToClient>(&mut stream).await {}
+            Ok(())
+        })
+        .await?
     })
 }
 
@@ -541,6 +575,29 @@ impl Drop for Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_is_not_waited_for_with_no_end() {
+        let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+        // It hears the question, and says nothing.
+        let patience = Duration::from_millis(50);
+        let stuck = within(Some(42), patience, answer(&mut ours, &ToServer::List)).await;
+        let said = stuck.expect_err("it was waited for").to_string();
+        assert!(
+            said.contains("not answering") && said.contains("kill 42"),
+            "{said}"
+        );
+        assert_eq!(
+            super::super::receive(&mut theirs).await.unwrap(),
+            Some(ToServer::List)
+        );
+
+        // One that answers in time is heard.
+        let tabs = ToClient::Text("0 tab(s)".into());
+        super::super::send(&mut theirs, &tabs).await.unwrap();
+        let heard = within(None, patience, answer(&mut ours, &ToServer::List)).await;
+        assert_eq!(heard.unwrap().unwrap(), "0 tab(s)");
+    }
 
     #[test]
     fn a_hook_says_what_waits_and_why() {

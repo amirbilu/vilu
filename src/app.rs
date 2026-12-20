@@ -2377,6 +2377,9 @@ fn folder(here: &Path, typed: &str) -> PathBuf {
 }
 
 #[cfg(test)]
+mod any_keys;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tree::tests::fixture;

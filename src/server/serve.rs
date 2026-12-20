@@ -19,6 +19,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport, backend::CrosstermBackend, la
 use tokio::{
     io::AsyncWriteExt,
     net::{UnixListener, UnixStream},
+    signal::unix::{SignalKind, signal},
     sync::mpsc,
     task::JoinHandle,
     time::{MissedTickBehavior, interval, timeout},
@@ -83,8 +84,13 @@ struct Display {
 }
 
 async fn serve() -> Result {
+    // Held till this process ends, however it ends.
+    let _only = match state::folder() {
+        Some(folder) => only(&folder).await?,
+        None => None,
+    };
     let path = super::socket();
-    let listener = listen(&path)?;
+    let mut listener = listen(&path)?;
     // What each client says; `None` once it has closed.
     let (heard, mut hearing) = mpsc::unbounded_channel::<(usize, Option<ToServer>)>();
     let mut clients: HashMap<usize, Client> = HashMap::new();
@@ -110,6 +116,12 @@ async fn serve() -> Result {
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // The binary to start in this one's place, on `vilu restart`.
     let mut next: Option<PathBuf> = None;
+    // Told to stop by the system, as when it shuts down or the user logs
+    // out: the clients hear of it, as on `vilu kill`.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut signalled = false;
 
     loop {
         let stale = clients
@@ -186,6 +198,14 @@ async fn serve() -> Result {
                 }
             }
             _ = slow.tick() => {
+                // A socket taken away, as by what tidies the temporary
+                // folder, is put back: without it nobody reaches the
+                // agents, which go on running here.
+                if fs::symlink_metadata(&path).is_err()
+                    && let Ok(again) = listen(&path)
+                {
+                    listener = again;
+                }
                 let slow = crash::guard(|| {
                     let now = app.saved();
                     if let Some(file) = state.as_deref().filter(|_| now != saved) {
@@ -205,14 +225,22 @@ async fn serve() -> Result {
                 }
             }
             _ = tick.tick(), if stale => draw(&mut app, &mut clients),
+            _ = terminate.recv() => signalled = true,
+            _ = hangup.recv() => signalled = true,
+            _ = interrupt.recv() => signalled = true,
+        }
+        if signalled {
+            break;
         }
     }
 
     // Stopping: every client is told, and all are given one moment together
     // to hear it.
     drop(listener);
-    // As it is now: a tab closed just before is not opened again.
-    if let Some(file) = state.as_deref() {
+    // As it is now: a tab closed just before is not opened again. Not
+    // when the system stops everything at once: the agents are told to end
+    // as this is, and a tab that closed for that is one to open again.
+    if let Some(file) = state.as_deref().filter(|_| !signalled) {
         state::save(file, &app.saved());
     }
     let _ = fs::remove_file(&path);
@@ -291,6 +319,35 @@ fn mark_stale(clients: &mut HashMap<usize, Client>) {
     for display in clients.values_mut().filter_map(|c| c.display.as_mut()) {
         display.stale = true;
     }
+}
+
+/// The one server there is for what vilu keeps: a lock on a file beside
+/// the saved tabs, `None` where none can be kept. A second server, started
+/// at the same moment or after the first's socket was lost, would open the
+/// same tabs and resume the same conversations again.
+///
+/// A server just stopping is waited for a moment: it lets go as it ends.
+async fn only(folder: &Path) -> Result<Option<fs::File>> {
+    use rustix::fs::{FlockOperation, flock};
+    let _ = fs::create_dir_all(folder);
+    let Ok(file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("lock"))
+    else {
+        return Ok(None);
+    };
+    for _ in 0..50 {
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(Some(file)),
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // A folder kept where files cannot be locked.
+            Err(_) => return Ok(None),
+        }
+    }
+    Err("a server is already running".into())
 }
 
 /// Listen on `path`, unless a server already does.

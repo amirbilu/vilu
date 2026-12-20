@@ -3,6 +3,8 @@
 mod agent;
 mod agents;
 mod app;
+#[cfg(test)]
+mod chance;
 mod changes;
 mod complete;
 mod config;

@@ -20,7 +20,7 @@ serde = { version = "1.0.230", default-features = false, features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
-tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-util", "io-std", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-util", "io-std", "signal", "sync", "time"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
 # Where a tab's shell is, on macOS, which has no /proc.
