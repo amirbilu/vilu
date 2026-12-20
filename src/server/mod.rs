@@ -58,8 +58,8 @@ pub enum ToServer {
         cwd: Option<PathBuf>,
         editing: Option<PathBuf>,
     },
-    /// `vilu tab send`: type `text` to a tab, by its number or folder, and
-    /// press Enter. Answered with [`ToClient::Text`] or [`ToClient::Error`].
+    /// `vilu tab send`: type `text` to a tab, by its id as `%7`, its number
+    /// or its folder, and press Enter. Answered with [`ToClient::Text`] or [`ToClient::Error`].
     TabSend { tab: String, text: String },
     /// `vilu tab wait`: what a tab's agent is doing, and what it said, as
     /// [`ToClient::Text`]: the state, a tab, and the words.
@@ -80,6 +80,20 @@ pub enum ToServer {
     /// Unless `now`, while an agent works it is refused with
     /// [`ToClient::Error`] naming the tabs, to be asked again.
     Restart { now: bool, exe: PathBuf },
+    /// `vilu ls --json`: every tab, as JSON in [`ToClient::Text`], so that
+    /// what is said of a tab can grow. This and what follows are last, so
+    /// the messages before keep their numbers; a server older than one of
+    /// them closes the socket instead of answering.
+    Tabs,
+    /// `vilu tab new`, with what [`ToServer::TabNew`] cannot say: a first
+    /// `prompt` for the agent, kept until it can take one, and the tab the
+    /// command was run in, as `parent`. Answered with the tab's id, `%7`.
+    TabOpen {
+        agent: String,
+        dir: PathBuf,
+        prompt: Option<String>,
+        parent: Option<usize>,
+    },
 }
 
 /// What the server says to a client.

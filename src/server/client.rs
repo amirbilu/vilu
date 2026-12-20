@@ -23,6 +23,7 @@ use tokio::{io::AsyncWriteExt, net::UnixStream, sync::mpsc};
 use super::{ToClient, ToServer};
 use crate::Result;
 use crate::app::State;
+use crate::args::{Flag, Usage};
 
 /// Connect to the server, starting it first if nothing answers, and stay
 /// attached until it detaches or the server stops. A server restarting is
@@ -117,90 +118,464 @@ async fn attached(stream: UnixStream) -> Result<String> {
     farewell
 }
 
-/// Say whether the server is running, and what it holds.
-pub fn list() -> Result {
-    println!("{}", ask(ToServer::List)?);
+/// A command's options, each written one way wherever it is taken.
+const JSON: Flag = Flag::switch("--json", "");
+const NOW: Flag = Flag::switch("--now", "");
+const ANY: Flag = Flag::switch("--any", "");
+const STAT: Flag = Flag::switch("--stat", "");
+const ALL: Flag = Flag::switch("--all", "-a");
+const FORCE: Flag = Flag::switch("--force", "-f");
+const TIMEOUT: Flag = Flag::taking("--timeout", "", "a time, as 9m");
+const PROMPT: Flag = Flag::taking("--prompt", "-p", "a prompt, or - to read it from stdin");
+const WORKTREE: Flag = Flag::taking("--worktree", "-w", "a branch's name");
+
+/// How a command that takes `flags`, and from `fewest` to `most` other
+/// words, is called.
+const fn usage(line: &'static str, flags: &'static [Flag], fewest: usize, most: usize) -> Usage {
+    Usage {
+        line,
+        flags,
+        rest: (fewest, most),
+        text_after: None,
+    }
+}
+
+const LS: Usage = usage("vilu ls [--json]", &[JSON], 0, 0);
+const KILL: Usage = usage("vilu kill", &[], 0, 0);
+const RESTART: Usage = usage("vilu restart [--now]", &[NOW], 0, 0);
+const TAB: Usage = usage(
+    "vilu tab new|send|wait|show|diff|capture|close|list",
+    &[],
+    1,
+    usize::MAX,
+);
+const NEW: Usage = usage(
+    "vilu tab new [Agent] [dir] [-w branch] [-p prompt]",
+    &[PROMPT, WORKTREE],
+    0,
+    2,
+);
+/// What follows the tab is the text, whatever it starts with.
+const SEND: Usage = Usage {
+    line: "vilu tab send <tab> [text]",
+    flags: &[],
+    rest: (1, usize::MAX),
+    text_after: Some(1),
+};
+const WAIT: Usage = usage(
+    "vilu tab wait <tab>... [--any] [--timeout 9m]",
+    &[ANY, TIMEOUT],
+    1,
+    usize::MAX,
+);
+const SHOW: Usage = usage("vilu tab show <tab> [--json]", &[JSON], 1, 1);
+const DIFF: Usage = usage("vilu tab diff <tab> [rev] [--stat]", &[STAT], 1, 2);
+const CAPTURE: Usage = usage("vilu tab capture <tab> [-a]", &[ALL], 1, 1);
+const CLOSE: Usage = usage("vilu tab close <tab> [-f]", &[FORCE], 1, 1);
+const LIST: Usage = usage("vilu tab list [--json]", &[JSON], 0, 0);
+
+/// `vilu ls`: say whether the server is running, and what it holds; with
+/// `--json`, every tab for a program to read.
+pub fn list(args: &[String]) -> Result {
+    listed(&LS, args)
+}
+
+/// `vilu ls`, or `vilu tab list`, which is called as `usage` says.
+fn listed(usage: &Usage, args: &[String]) -> Result {
+    let text = match usage.given(args)?.has("--json") {
+        true => ask(ToServer::Tabs).map_err(newer)?,
+        false => ask(ToServer::List)?,
+    };
+    println!("{text}");
     Ok(())
 }
 
-/// `vilu tab send|wait|capture|list`: the tabs, from outside them, as a script or
-/// another tab's agent would.
-pub fn tab(args: &[String]) -> Result {
-    match (args.first().map(String::as_str), args.get(1)) {
-        (Some("list"), _) => list(),
-        (Some("send"), Some(tab)) => {
-            let text = match &args[2..] {
-                [] => piped().ok_or("nothing to send: give it, or pipe it in")?,
-                words => words.join(" "),
-            };
-            let text = text.trim_end().to_string();
-            ask(ToServer::TabSend {
-                tab: tab.clone(),
-                text,
-            })
-            .map(|_| ())
+/// What a server says of a message it does not know: nothing, and it
+/// closes the socket.
+const NO_ANSWER: &str = "the server did not answer";
+
+/// The error of something only a newer server does, said as what to do
+/// about it.
+fn newer(err: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    match err.to_string() == NO_ANSWER {
+        true => {
+            "the server running is older than this vilu: vilu restart brings this one in".into()
         }
-        (Some("wait"), Some(tab)) => wait(tab),
-        (Some("capture"), Some(tab)) => {
-            let history = args[2..].iter().any(|arg| arg == "-a" || arg == "--all");
-            let text = ask(ToServer::TabCapture {
-                tab: tab.clone(),
-                history,
-            })?;
-            println!("{text}");
+        false => err,
+    }
+}
+
+/// Every tab as the server has it, or the error of a server older than
+/// the question.
+fn all_tabs() -> Result<serde_json::Value> {
+    tabs()?.ok_or_else(|| newer(NO_ANSWER.into()))
+}
+
+/// Ask the server `message` about tab `tab`. A server older than ids takes
+/// `%7` for a folder's name and finds no such tab: that is said as the
+/// other things only a newer server does are.
+fn ask_tab(tab: &str, message: ToServer) -> Result<String> {
+    match ask(message) {
+        Err(err) if tab.starts_with('%') && err.to_string() == format!("no tab {tab}") => {
+            all_tabs()?;
+            Err(err)
+        }
+        answer => answer,
+    }
+}
+
+/// Every tab as the server has it; `None` from a server older than the
+/// question.
+fn tabs() -> Result<Option<serde_json::Value>> {
+    match ask(ToServer::Tabs) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Err(err) if err.to_string() == NO_ANSWER => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Of `tabs`, the one `name` names, as the server finds it: by its id as
+/// `%7`, its number, or its folder's name if one tab has it.
+fn find<'a>(tabs: &'a serde_json::Value, name: &str) -> Result<&'a serde_json::Value> {
+    let all = tabs["tabs"].as_array().map_or(&[][..], Vec::as_slice);
+    let by = |field: &str, number: Option<u64>| {
+        all.iter()
+            .find(|tab| number.is_some() && tab[field].as_u64() == number)
+    };
+    let found = match (name.strip_prefix('%'), name.parse::<u64>()) {
+        (Some(id), _) => by("id", id.parse().ok()),
+        (None, Ok(number)) => by("number", Some(number)),
+        (None, Err(_)) => {
+            let mut named = all.iter().filter(|tab| tab["name"].as_str() == Some(name));
+            match (named.next(), named.next()) {
+                (Some(_), Some(_)) => {
+                    return Err(format!("more than one tab is {name}; give its number").into());
+                }
+                (found, _) => found,
+            }
+        }
+    };
+    found.ok_or_else(|| format!("no tab {name}").into())
+}
+
+/// The tab this runs in, if it runs in one: its id.
+fn own() -> Option<usize> {
+    env::var("VILU_TAB").ok()?.parse().ok()
+}
+
+/// Refuse `tab` if it is the one this runs in: an agent that sends to its
+/// own tab types into its own prompt, and one that waits on it waits for
+/// itself.
+fn not_own(tab: &str) -> Result {
+    let (Some(own), Some(tabs)) = (own(), tabs()?) else {
+        return Ok(());
+    };
+    match find(&tabs, tab).is_ok_and(|found| found["id"].as_u64() == Some(own as u64)) {
+        true => Err(format!("tab {tab} is your own, the one this runs in").into()),
+        false => Ok(()),
+    }
+}
+
+/// End with `code` after saying `err`, as `main` says an error.
+fn end(code: i32, err: &dyn std::fmt::Display) -> ! {
+    eprintln!("vilu: {err}");
+    std::process::exit(code)
+}
+
+/// `9m`, `30s`, `2h`, or seconds alone.
+fn duration(text: &str) -> Result<Duration> {
+    let (number, unit) = match text.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+        Some((at, _)) => text.split_at(at),
+        None => (text, "s"),
+    };
+    let each = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return Err(format!("not a time: {text}; as 30s, 9m or 2h").into()),
+    };
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("not a time: {text}; as 30s, 9m or 2h"))?;
+    Ok(Duration::from_secs(number.saturating_mul(each)))
+}
+
+/// What `vilu tab send` and `vilu tab new -p` read where the text is `-`,
+/// and the first also where there is none: what is piped in.
+fn read(text: Option<String>, nothing: &str) -> Result<String> {
+    let text = match text {
+        Some(text) if text != "-" => return Ok(text.trim_end().to_string()),
+        _ => piped().ok_or(nothing)?,
+    };
+    // An empty pipe, as a command run by an agent often has, is nothing.
+    match text.trim_end() {
+        "" => Err(nothing.into()),
+        text => Ok(text.to_string()),
+    }
+}
+
+/// `vilu tab new|send|wait|show|diff|capture|close|list`: the tabs, from
+/// outside them, as a script or another tab's agent would.
+pub fn tab(args: &[String]) -> Result {
+    let rest = args.get(1..).unwrap_or_default();
+    // Not taken apart here: what follows `send` may start with a dash.
+    match args.first().map_or("", String::as_str) {
+        "list" => listed(&LIST, rest),
+        "send" => {
+            let given = SEND.given(rest)?;
+            let tab = &given.rest[0];
+            not_own(tab)?;
+            let text = match &given.rest[1..] {
+                [] => None,
+                words => Some(words.join(" ")),
+            };
+            let text = read(text, "nothing to send: give it, or pipe it in")?;
+            let sent = ask_tab(
+                tab,
+                ToServer::TabSend {
+                    tab: tab.clone(),
+                    text,
+                },
+            );
+            match sent {
+                // As `tab wait` ends for a tab that needs the person.
+                Err(err) if err.to_string().contains(crate::app::WAITS) => end(2, &err),
+                sent => sent.map(|_| ()),
+            }
+        }
+        "wait" => {
+            let given = WAIT.given(rest)?;
+            let timeout = given.value("--timeout").map(duration).transpose()?;
+            for tab in &given.rest {
+                not_own(tab)?;
+            }
+            wait(&given.rest, given.has("--any"), timeout)
+        }
+        "show" => {
+            let given = SHOW.given(rest)?;
+            let tabs = all_tabs()?;
+            let found = find(&tabs, &given.rest[0])?;
+            match given.has("--json") {
+                true => println!("{found}"),
+                false => print!("{}", shown(found)),
+            }
             Ok(())
         }
-        (Some("new"), _) => {
+        "diff" => {
+            let given = DIFF.given(rest)?;
+            let tab = &given.rest[0];
+            let tabs = all_tabs()?;
+            let cwd = find(&tabs, tab)?["cwd"].as_str().unwrap_or_default();
+            let rev = given.rest.get(1).map(String::as_str);
+            diff(tab, Path::new(cwd), rev, given.has("--stat"))
+        }
+        "capture" => {
+            let given = CAPTURE.given(rest)?;
+            let tab = &given.rest[0];
+            let capture = ToServer::TabCapture {
+                tab: tab.clone(),
+                history: given.has("--all"),
+            };
+            println!("{}", ask_tab(tab, capture)?);
+            Ok(())
+        }
+        "new" => {
+            let given = NEW.given(rest)?;
+            let prompt = match given.value("--prompt") {
+                Some(text) => Some(read(
+                    Some(text.to_string()),
+                    "nothing to read the prompt from: pipe it in",
+                )?),
+                None => None,
+            };
             // `[Agent] [dir]`: an agent's name starts with a capital, or
             // is a known one's where no folder has that name.
-            let rest = &args[1..];
             let agent = |first: &String| {
                 first.starts_with(|c: char| c.is_ascii_uppercase())
                     || (crate::agents::named(first).is_some() && !Path::new(first).is_dir())
             };
-            let (agent, dir) = match rest.first() {
-                Some(first) if agent(first) => (first.clone(), rest.get(1)),
-                _ => (String::new(), rest.first()),
+            let (agent, dir) = match &given.rest[..] {
+                [first, dir] if agent(first) => (first.clone(), Some(dir)),
+                [first] if agent(first) => (first.clone(), None),
+                // Two folders, or the agent after its folder.
+                [_, extra] => {
+                    return Err(format!("unexpected argument {extra}; usage: {}", NEW.line).into());
+                }
+                rest => (String::new(), rest.first()),
             };
             let here = env::current_dir()?;
             let dir = dir.map_or(here.clone(), |dir| here.join(dir));
             let dir = dir.canonicalize().unwrap_or(dir);
-            println!("{}", ask(ToServer::TabNew { agent, dir })?);
+            // A worktree is made here, not by the server: git can take a
+            // while, and the server does one thing at a time.
+            let dir = match given.value("--worktree") {
+                Some(branch) => crate::git::worktree(&dir, branch)?,
+                None => dir,
+            };
+            let open = ToServer::TabOpen {
+                agent: agent.clone(),
+                dir: dir.clone(),
+                prompt: prompt.clone(),
+                parent: own(),
+            };
+            let opened = match ask(open) {
+                // A server older than prompts still opens a tab, and says
+                // its number. A prompt sent after it could land anywhere.
+                Err(err) if err.to_string() == NO_ANSWER && prompt.is_none() => {
+                    ask(ToServer::TabNew { agent, dir })
+                }
+                opened => opened.map_err(newer),
+            };
+            println!("{}", opened?);
             Ok(())
         }
-        (Some("close"), Some(tab)) => {
-            let force = args[2..].iter().any(|arg| arg == "-f" || arg == "--force");
-            ask(ToServer::TabClose {
+        "close" => {
+            let given = CLOSE.given(rest)?;
+            let tab = &given.rest[0];
+            not_own(tab)?;
+            let close = ToServer::TabClose {
                 tab: tab.clone(),
-                force,
-            })
-            .map(|_| ())
+                force: given.has("--force"),
+            };
+            ask_tab(tab, close).map(|_| ())
         }
-        _ => Err("tab new|send|wait|capture|close|list; vilu --help says how".into()),
+        "" => TAB.given(&[]).map(|_| ()),
+        other => Err(TAB.unknown("tab", other)),
     }
 }
 
-/// Until tab `tab`'s agent is no longer at work, then what it said. Waiting
-/// for you, it ends with 2, so that a script can tell.
-fn wait(tab: &str) -> Result {
+/// Until none of `tabs`' agents is at work, or with `any` until one is
+/// not; then each one's state and what it said. It ends with 2 if one waits
+/// for you, 3 if one closed or its agent left before it was done, and 4 if
+/// `timeout` passed first, so that a script can tell.
+fn wait(tabs: &[String], any: bool, timeout: Option<Duration>) -> Result {
+    let start = std::time::Instant::now();
+    // The tabs that were there when last asked: one of them gone has
+    // closed, where one never there was misnamed.
+    let mut there = vec![false; tabs.len()];
     loop {
-        let answer = ask(ToServer::TabState {
-            tab: tab.to_string(),
-        })?;
-        let (state, said) = answer.split_once('\t').unwrap_or((&answer, ""));
-        match state {
-            "working" => std::thread::sleep(Duration::from_millis(300)),
-            state => {
-                if !said.is_empty() {
-                    println!("{said}");
+        let mut states = Vec::new();
+        for (at, tab) in tabs.iter().enumerate() {
+            let asked = ask_tab(tab, ToServer::TabState { tab: tab.clone() });
+            let answer = match asked {
+                Ok(answer) => answer,
+                Err(err) if there[at] && err.to_string().starts_with("no tab") => {
+                    "closed\tthe tab closed".into()
                 }
-                if state == "waiting" {
-                    std::process::exit(2);
+                Err(err) => return Err(err),
+            };
+            there[at] = true;
+            let (state, said) = answer.split_once('\t').unwrap_or((&answer, ""));
+            states.push((state.to_string(), said.to_string()));
+        }
+        let working = states
+            .iter()
+            .filter(|(state, _)| state == "working")
+            .count();
+        let over = match any {
+            true => working < tabs.len(),
+            false => working == 0,
+        };
+        let late = timeout.is_some_and(|timeout| start.elapsed() >= timeout);
+        if !over && !late {
+            std::thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        match (tabs, &states[..]) {
+            // One tab: what it said, as before there could be more.
+            ([_], [(_, said)]) if !said.is_empty() => println!("{said}"),
+            ([_], _) => {}
+            _ => {
+                for (tab, (state, said)) in tabs.iter().zip(&states) {
+                    println!("{tab}\t{state}\t{said}");
                 }
-                return Ok(());
             }
         }
+        let has = |wanted: &[&str]| {
+            states
+                .iter()
+                .any(|(state, _)| wanted.contains(&state.as_str()))
+        };
+        let code = match () {
+            _ if has(&["waiting"]) => 2,
+            _ if has(&["closed", "exited"]) => 3,
+            _ if !over => 4,
+            _ => return Ok(()),
+        };
+        std::process::exit(code);
     }
+}
+
+/// What `vilu tab show` says of a tab, from what the server says of it.
+fn shown(tab: &serde_json::Value) -> String {
+    let text = |field: &str| tab[field].as_str().unwrap_or_default();
+    let mut lines = vec![format!(
+        "tab %{}, number {}: {}",
+        tab["id"],
+        tab["number"],
+        text("name")
+    )];
+    let since = tab["since"].as_u64().map(|secs| format!(" for {secs}s"));
+    lines.push(match text("agent") {
+        "" => format!("state: {}", text("state")),
+        agent => format!(
+            "agent: {agent}, {}{}",
+            text("state"),
+            since.unwrap_or_default()
+        ),
+    });
+    if !text("said").is_empty() {
+        lines.push(format!("said: {}", text("said")));
+    }
+    lines.push(format!("folder: {}", text("cwd")));
+    if let Some(parent) = tab["parent"].as_u64() {
+        lines.push(format!("opened by: %{parent}"));
+    }
+    let git = &tab["git"];
+    if let Some(branch) = git["branch"].as_str() {
+        lines.push(match git["base"].as_str() {
+            Some(base) => format!("branch: {branch}, compared with {base}"),
+            None => format!("branch: {branch}"),
+        });
+        for file in git["files"].as_array().into_iter().flatten() {
+            let (status, path) = (&file["status"], &file["path"]);
+            lines.push(format!(
+                "{} {}",
+                status.as_str().unwrap_or_default(),
+                path.as_str().unwrap_or_default()
+            ));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// `vilu tab diff`: what changed in the repository tab `tab` is in, since
+/// its branch left the main one or since `rev`, as `:changes` counts it:
+/// committed or not, and the files git does not know yet. Git writes it.
+fn diff(tab: &str, cwd: &Path, rev: Option<&str>, stat: bool) -> Result {
+    let git = crate::git::probe(cwd, rev)
+        .ok_or_else(|| format!("tab {tab} is not in a git repository"))?;
+    // One that is no commit there would be left out, and the diff be
+    // since the main branch, as if none was given.
+    if let Some(rev) = rev.filter(|rev| !crate::git::is_commit(&git.root, rev)) {
+        return Err(format!("no commit {rev} in tab {tab}'s repository").into());
+    }
+    let run = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(&git.root);
+        command.args(["--no-pager", "-c", "core.quotePath=false", "diff"]);
+        if stat {
+            command.arg("--stat");
+        }
+        command.args(args).env("GIT_OPTIONAL_LOCKS", "0").status()
+    };
+    run(&[git.against.as_deref().unwrap_or("--cached")])?;
+    // Untracked, each is all additions; git says a difference found this
+    // way as a failure.
+    for file in git.files.iter().filter(|file| file.status == '?') {
+        run(&["--no-index", "--", "/dev/null", &file.path])?;
+    }
+    Ok(())
 }
 
 /// How long the server is waited for. It answers between two frames, so
@@ -239,7 +614,7 @@ async fn answer(stream: &mut UnixStream, message: &ToServer) -> Result<String> {
     match super::receive(stream).await? {
         Some(ToClient::Text(text)) => Ok(text),
         Some(ToClient::Error(err)) => Err(err.into()),
-        _ => Err("the server did not answer".into()),
+        _ => Err(NO_ANSWER.into()),
     }
 }
 
@@ -256,7 +631,7 @@ fn ask(message: ToServer) -> Result<String> {
 /// this binary, as after an upgrade. Its tabs open again and their agents
 /// resume, so it waits until none is at work, unless `--now`.
 pub fn restart(args: &[String]) -> Result {
-    let now = args.iter().any(|arg| arg == "--now");
+    let now = RESTART.given(args)?.has("--now");
     let exe = env::current_exe()?;
     let mut waiting_for = String::new();
     loop {
@@ -289,7 +664,7 @@ pub fn restart(args: &[String]) -> Result {
             }
             // Older than restarting: it is stopped, and this one started.
             _ if now => {
-                kill()?;
+                stop()?;
                 runtime()?.block_on(connect_or_start())?;
                 println!("restarted; the tabs and their agents are back with vilu");
                 return Ok(());
@@ -303,8 +678,14 @@ pub fn restart(args: &[String]) -> Result {
     }
 }
 
-/// Ask the server to stop, and every agent in it with it.
-pub fn kill() -> Result {
+/// `vilu kill`: stop the server, and every agent in it with it.
+pub fn kill(args: &[String]) -> Result {
+    KILL.given(args)?;
+    stop()
+}
+
+/// Ask the server to stop.
+fn stop() -> Result {
     runtime()?.block_on(async {
         let mut stream = connect().await.map_err(|_| "no server running")?;
         let server = process(&stream);
@@ -597,6 +978,38 @@ mod tests {
         super::super::send(&mut theirs, &tabs).await.unwrap();
         let heard = within(None, patience, answer(&mut ours, &ToServer::List)).await;
         assert_eq!(heard.unwrap().unwrap(), "0 tab(s)");
+    }
+
+    #[test]
+    fn a_tab_is_found_by_its_id_its_number_or_its_folder_as_the_server_finds_it() {
+        let tabs = serde_json::json!({"tabs": [
+            {"id": 4, "number": 1, "name": "api"},
+            {"id": 7, "number": 2, "name": "web"},
+            {"id": 9, "number": 3, "name": "web"},
+        ]});
+        let id = |name: &str| find(&tabs, name).map(|tab| tab["id"].as_u64().unwrap());
+        let wrong = |name: &str| id(name).unwrap_err().to_string();
+        assert_eq!(id("%7").unwrap(), 7);
+        assert_eq!(id("2").unwrap(), 7);
+        assert_eq!(id("api").unwrap(), 4);
+        // An id is not a number, nor a number an id.
+        for none in ["%2", "4", "0", "%", "%web", "nowhere", "", "-1"] {
+            assert_eq!(wrong(none), format!("no tab {none}"));
+        }
+        assert_eq!(wrong("web"), "more than one tab is web; give its number");
+    }
+
+    #[test]
+    fn a_time_is_seconds_minutes_or_hours() {
+        let secs = |text: &str| duration(text).map(|time| time.as_secs());
+        assert_eq!(secs("90").unwrap(), 90);
+        assert_eq!(secs("30s").unwrap(), 30);
+        assert_eq!(secs("9m").unwrap(), 540);
+        assert_eq!(secs("2h").unwrap(), 7200);
+        for wrong in ["", "m", "9 m", "1d", "-5", "1.5m"] {
+            let said = secs(wrong).unwrap_err().to_string();
+            assert_eq!(said, format!("not a time: {wrong}; as 30s, 9m or 2h"));
+        }
     }
 
     #[test]

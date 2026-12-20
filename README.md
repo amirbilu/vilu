@@ -76,15 +76,35 @@ and writes it to `~/.local/state/vilu/log`. Please attach that to an issue.
 Agents can be driven from a script, or from another agent:
 
 ```sh
-vilu tab new Codex ~/api                           # prints the new tab's number
-vilu tab send 2 "Review the uncommitted changes"   # tab 2, or its folder's name
-vilu tab wait 2    # until it's done, then a line of what it said; exits 2 if it needs you
-vilu tab capture 2 # the text on its screen; -a with what scrolled off
-vilu tab close 2   # -f if something still runs there
+t=$(vilu tab new Codex ~/api -p "Review the uncommitted changes")  # prints the tab's id, as %7
+vilu tab wait $t --timeout 9m  # until it's done: 0, 2 it needs you, 3 it closed or its agent left, 4 the timeout passed
+vilu tab diff $t               # what it changed since its branch left main; --stat for the files
+vilu tab capture $t            # the text on its screen; -a with what scrolled off
+vilu tab send $t "And the tests?"                   # a tab is its id, its number or its folder's name
+vilu tab close $t              # -f if something still runs there
 ```
+
+`-p` is given to the agent once it can take a prompt. `-w branch` opens the
+tab in a new git worktree, so several agents can try the same thing:
+`vilu tab wait $a $b $c` waits for all of them, `--any` for the first.
+`vilu ls --json` and `vilu tab show` say what each one is doing, where, and
+which files it changed; fields are only ever added to the JSON.
 
 Anything running as you can do this, as with `tmux send-keys`. `vilu skill
 install` teaches the agents these commands, so one can hand work to another.
+A tab an agent opened opens none itself, and nothing is typed to an agent
+that waits for you: `vilu tab send` to it ends with 2, as `vilu tab wait`
+does.
+
+Every command is called the same way. Options go before or after the rest,
+and `-a`, `-f`, `-p` and `-w` are also `--all`, `--force`, `--prompt` and
+`--worktree`. An option a command does not know is an error, as is a word
+too many, and the error says how the command is called; `--` ends the
+options, for a name that starts with a dash. What follows the tab in
+`vilu tab send` is its text, whatever it starts with. With no text, or `-`
+for it or for `-p`'s prompt, that is read from stdin. A command ends with 0,
+or with 1 and says why on stderr; only `tab wait` and `tab send` end with
+more. `vilu --help` lists them all.
 
 An agent that reports its own status with OSC 7501, as newer Claude Code
 does, needs no hooks for its tab to show it.

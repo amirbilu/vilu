@@ -468,6 +468,27 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
             }
             Action::Redraw
         }
+        ToServer::Tabs => {
+            if let Some(client) = clients.get(&id) {
+                tell(&client.out, &ToClient::Text(app.tabs_json()));
+            }
+            Action::Nothing
+        }
+        ToServer::TabOpen {
+            agent,
+            dir,
+            prompt,
+            parent,
+        } => {
+            let answer = app.tab_open(&agent, &dir, prompt, parent);
+            if let Some(client) = clients.get(&id) {
+                tell(
+                    &client.out,
+                    &answer.map_or_else(ToClient::Error, ToClient::Text),
+                );
+            }
+            Action::Redraw
+        }
         ToServer::TabClose { tab, force } => {
             let answer = app.tab_close(&tab, force);
             if let Some(client) = clients.get(&id) {

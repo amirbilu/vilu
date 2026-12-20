@@ -658,6 +658,327 @@ async fn a_server_told_to_stop_by_the_system_says_so_and_keeps_its_tabs() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A server whose tabs run a shell with job control, as a person's does,
+/// and whose config has these agents: each a name and the script it runs.
+/// `$VILU` in a script is this binary.
+fn server_with_agents(socket: &Path, agents: &[(&str, &str)]) -> Server {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::start(socket, "exec sh -i");
+    let folder = socket.parent().unwrap();
+    let mut config = String::from("[agents]\n");
+    for (name, script) in agents {
+        let file = folder.join(format!("{name}.sh"));
+        let script = script.replace("$VILU", BINARY);
+        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        config.push_str(&format!("{name} = \"{}\"\n", file.display()));
+    }
+    std::fs::create_dir_all(folder.join("vilu")).unwrap();
+    std::fs::write(folder.join("vilu/config.toml"), config).unwrap();
+    // The config is read again on the server's half-second tick.
+    sleep(Duration::from_millis(800));
+    server
+}
+
+/// What a command printed, without the line's end: a tab's id, say.
+fn said(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Every tab, as `vilu ls --json` says them.
+fn tabs(socket: &Path) -> Vec<serde_json::Value> {
+    let json: serde_json::Value =
+        serde_json::from_str(&said(&run(socket, &["ls", "--json"]))).expect("ls --json is JSON");
+    json["tabs"].as_array().unwrap().clone()
+}
+
+/// An agent that takes a second to start, then a prompt as a paste, says
+/// what it got, works for a second and is done.
+const SLOW: &str = "sleep 1; printf '\\033[?2004h'; read line; echo \"got: $line\"; \
+                    $VILU set-state working; sleep 1; $VILU set-state done All done; cat";
+
+#[test]
+fn a_tab_is_opened_with_a_prompt_its_agent_gets_once_it_can_take_it() {
+    let socket = socket("prompt");
+    let mut server = server_with_agents(&socket, &[("Slow", SLOW)]);
+
+    let opened = run(&socket, &["tab", "new", "Slow", "-p", "do the thing"]);
+    let tab = said(&opened);
+    assert_eq!(tab, "%0", "{}", text(&opened));
+    // Until the agent has it, it is starting, which is working to one who
+    // waits; and nothing else is sent meanwhile.
+    let first = &tabs(&socket)[0];
+    assert_eq!(first["state"], "starting");
+    assert_eq!(
+        (&first["agent"], &first["number"]),
+        (&"Slow".into(), &1.into())
+    );
+    assert!(text(&run(&socket, &["tab", "send", &tab, "too soon"])).contains("is working"));
+    // Not yet: 4.
+    let waited = run(&socket, &["tab", "wait", &tab, "--timeout", "1s"]);
+    assert_eq!(waited.status.code(), Some(4), "{}", text(&waited));
+    // Then done, with what it said.
+    let waited = run(&socket, &["tab", "wait", &tab, "--timeout", "20s"]);
+    assert_eq!(waited.status.code(), Some(0), "{}", text(&waited));
+    assert_eq!(said(&waited), "All done");
+    // It got the prompt once and whole, after it had started.
+    let screen = said(&run(&socket, &["tab", "capture", &tab, "-a"]));
+    assert_eq!(screen.matches("got: ").count(), 1, "{screen}");
+    let got = screen
+        .lines()
+        .find(|line| line.starts_with("got: "))
+        .unwrap();
+    assert!(got.contains("do the thing"), "{got}");
+    let shown = said(&run(&socket, &["tab", "show", &tab]));
+    assert!(
+        shown.contains("tab %0, number 1") && shown.contains("agent: Slow, done"),
+        "{shown}"
+    );
+
+    // Two at once: all of them are waited for, and each says its state.
+    let one = said(&run(&socket, &["tab", "new", "Slow", "-p", "one"]));
+    let two = said(&run(&socket, &["tab", "new", "Slow", "-p", "two"]));
+    let waited = run(&socket, &["tab", "wait", &one, &two, "--timeout", "20s"]);
+    assert_eq!(waited.status.code(), Some(0), "{}", text(&waited));
+    assert_eq!(
+        said(&waited),
+        format!("{one}\tdone\tAll done\n{two}\tdone\tAll done")
+    );
+
+    // A prompt is for an agent, and is not typed to a shell.
+    let none = run(&socket, &["tab", "new", "-p", "rm -rf nothing"]);
+    assert!(!none.status.success() && text(&none).contains("name one"));
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn a_tab_that_waits_for_you_closes_or_loses_its_agent_is_not_waited_on_for_ever() {
+    let socket = socket("ends");
+    // One that asks, and one that leaves in the middle of its work.
+    let asks = "printf '\\033[?2004h'; read line; $VILU set-state waiting Allow Bash; cat";
+    let leaves = "printf '\\033[?2004h'; read line; $VILU set-state working; sleep 2";
+    let mut server = server_with_agents(&socket, &[("Asks", asks), ("Leaves", leaves)]);
+
+    // Waiting for you: 2, from wait and from send, and nothing is typed.
+    let tab = said(&run(&socket, &["tab", "new", "Asks", "-p", "go"]));
+    let waited = run(&socket, &["tab", "wait", &tab, "--timeout", "20s"]);
+    assert_eq!(waited.status.code(), Some(2), "{}", text(&waited));
+    let sent = run(&socket, &["tab", "send", &tab, "yes"]);
+    assert_eq!(sent.status.code(), Some(2), "{}", text(&sent));
+    assert!(text(&sent).contains("waits for the user"));
+    assert_eq!(tabs(&socket)[0]["state"], "waiting");
+    assert!(!said(&run(&socket, &["tab", "capture", &tab])).contains("yes"));
+
+    // Closed while it is waited on: 3.
+    let waiting = Command::new(BINARY)
+        .args(["tab", "wait", &tab, "--any", "--timeout", "20s"])
+        .env("VILU_SOCKET", &socket)
+        .env_remove("VILU_TAB")
+        .output();
+    // It was waiting for you, so that ended at once, with 2; now at work.
+    assert_eq!(waiting.unwrap().status.code(), Some(2));
+    assert!(
+        run_in(&socket, Some(0), &["set-state", "working"])
+            .status
+            .success()
+    );
+    let waiting = Command::new(BINARY)
+        .args(["tab", "wait", &tab])
+        .env("VILU_SOCKET", &socket)
+        .env_remove("VILU_TAB")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sleep(Duration::from_millis(700));
+    assert!(run(&socket, &["tab", "close", &tab, "-f"]).status.success());
+    let waited = waiting.wait_with_output().unwrap();
+    assert_eq!(waited.status.code(), Some(3), "{}", text(&waited));
+    assert_eq!(said(&waited), "the tab closed");
+
+    // Its agent gone in the middle of its work: 3, where it stayed at
+    // work for ever; and what is sent there after is no agent's work.
+    let tab = said(&run(&socket, &["tab", "new", "Leaves", "-p", "go"]));
+    let waited = run(&socket, &["tab", "wait", &tab, "--timeout", "20s"]);
+    assert_eq!(waited.status.code(), Some(3), "{}", text(&waited));
+    assert_eq!(said(&waited), "the agent exited");
+    let left = &tabs(&socket)[0];
+    assert_eq!(
+        (&left["state"], &left["running"]),
+        (&"exited".into(), &false.into())
+    );
+    assert!(
+        run(&socket, &["tab", "send", &tab, "echo hello"])
+            .status
+            .success()
+    );
+    assert_eq!(tabs(&socket)[0]["state"], "exited");
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn a_tab_keeps_its_id_and_an_agent_s_own_tab_and_grandchildren_are_refused() {
+    let socket = socket("ids");
+    let mut server = Server::start(&socket, "cat");
+    let ids: Vec<String> = (0..3)
+        .map(|_| said(&run(&socket, &["tab", "new"])))
+        .collect();
+    assert_eq!(ids, ["%0", "%1", "%2"]);
+    // The first closed, the others are one number down, and who they are.
+    assert!(run(&socket, &["tab", "close", "%0"]).status.success());
+    let now = tabs(&socket);
+    assert_eq!((&now[0]["id"], &now[0]["number"]), (&1.into(), &1.into()));
+    let shown = said(&run(&socket, &["tab", "show", "%2", "--json"]));
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!((&shown["id"], &shown["number"]), (&2.into(), &2.into()));
+    assert!(text(&run(&socket, &["tab", "show", "%0"])).contains("no tab %0"));
+
+    // What a tab's JSON says, so that a field taken away is noticed.
+    let mut keys: Vec<&str> = now[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "agent", "cwd", "editing", "git", "id", "name", "number", "parent", "running", "said",
+            "session", "shown", "since", "state", "unseen"
+        ]
+    );
+
+    // From inside tab %1, which is number 1: its own tab is refused,
+    // however it is named.
+    for own in ["%1", "1"] {
+        for command in [&["send", own, "hi"][..], &["wait", own], &["close", own]] {
+            let refused = run_in(&socket, Some(1), &[&["tab"], command].concat());
+            assert!(!refused.status.success(), "{command:?}");
+            assert!(text(&refused).contains("is your own"), "{}", text(&refused));
+        }
+    }
+    assert!(
+        run_in(&socket, Some(1), &["tab", "send", "%2", "hi"])
+            .status
+            .success()
+    );
+
+    // A tab opened from a tab has it as its parent, and opens none itself.
+    let child = said(&run_in(&socket, Some(1), &["tab", "new"]));
+    assert_eq!(tabs(&socket)[2]["parent"], 1);
+    let id: usize = child.trim_start_matches('%').parse().unwrap();
+    let grandchild = run_in(&socket, Some(id), &["tab", "new"]);
+    assert!(!grandchild.status.success());
+    assert!(
+        text(&grandchild).contains("opens no tabs"),
+        "{}",
+        text(&grandchild)
+    );
+    // And only so many at once.
+    for _ in 0..7 {
+        assert!(run_in(&socket, Some(1), &["tab", "new"]).status.success());
+    }
+    let ninth = run_in(&socket, Some(1), &["tab", "new"]);
+    assert!(
+        text(&ninth).contains("close some first"),
+        "{}",
+        text(&ninth)
+    );
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn a_tab_s_changes_are_read_and_a_tab_is_opened_in_a_worktree() {
+    let socket = socket("diff");
+    let folder = socket.parent().unwrap().to_path_buf();
+    let mut server = Server::start(&socket, "cat");
+    let repo = folder.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
+        all.extend_from_slice(args);
+        let done = Command::new("git")
+            .args(all)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", text(&done));
+    };
+    std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["-c", "commit.gpgsign=false", "commit", "-qm", "first"]);
+    std::fs::write(repo.join("a.txt"), "hello\nthere\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "brand new\n").unwrap();
+
+    let tab = said(&run(&socket, &["tab", "new", repo.to_str().unwrap()]));
+    let diff = said(&run(&socket, &["tab", "diff", &tab]));
+    assert!(
+        diff.contains("+there") && diff.contains("+brand new"),
+        "{diff}"
+    );
+    let stat = said(&run(&socket, &["tab", "diff", &tab, "--stat"]));
+    assert!(stat.contains("a.txt") && stat.contains("new.txt"), "{stat}");
+    assert!(!stat.contains("+there"), "{stat}");
+    // Since a commit, with the option first; and one that is no commit
+    // there is said, where the diff was since the main branch after all.
+    let since = said(&run(&socket, &["tab", "diff", "--stat", &tab, "HEAD"]));
+    assert_eq!(since, stat);
+    let nowhere = run(&socket, &["tab", "diff", &tab, "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&nowhere.stderr),
+        format!("vilu: no commit nowhere in tab {tab}'s repository\n")
+    );
+    assert!(nowhere.stdout.is_empty());
+    // What `ls --json` says of it, once git has been asked.
+    let start = Instant::now();
+    while tabs(&socket)[0]["git"]["files"]
+        .as_array()
+        .is_none_or(|files| files.len() < 2)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "git was not asked"
+        );
+        sleep(Duration::from_millis(50));
+    }
+    assert_eq!(tabs(&socket)[0]["git"]["branch"], "main");
+    let shown = said(&run(&socket, &["tab", "show", &tab]));
+    assert!(
+        shown.contains("branch: main") && shown.contains("? new.txt"),
+        "{shown}"
+    );
+
+    // In a worktree of its own, beside the repository.
+    let opened = run(
+        &socket,
+        &["tab", "new", repo.to_str().unwrap(), "-w", "topic"],
+    );
+    let other = said(&opened);
+    assert!(opened.status.success(), "{}", text(&opened));
+    let shown = said(&run(&socket, &["tab", "show", &other, "--json"]));
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    let there = repo.with_file_name("repo-topic").canonicalize().unwrap();
+    assert_eq!(shown["cwd"], there.to_str().unwrap());
+    // Outside a repository there is nothing to compare.
+    let outside = said(&run(&socket, &["tab", "new", "/"]));
+    assert!(text(&run(&socket, &["tab", "diff", &outside])).contains("not in a git repository"));
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn of_two_servers_started_at_once_one_stays() {
     let socket = socket("race");
@@ -836,4 +1157,363 @@ async fn restart_waits_for_the_agents_then_a_new_server_reopens_the_tabs() {
         }
     );
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+/// What a command said on stderr, alone.
+fn error(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// As `run`, with `piped` on its stdin.
+fn run_with(socket: &Path, args: &[&str], piped: &str) -> Output {
+    use std::io::Write;
+    let mut child = Command::new(BINARY)
+        .args(args)
+        .env("VILU_SOCKET", socket)
+        .env_remove("VILU_TAB")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(piped.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// Every command, what it needs at the least, and how it says it is
+/// called.
+const COMMANDS: [(&[&str], &[&str], &str); 13] = [
+    (&["ls"], &[], "vilu ls [--json]"),
+    (&["kill"], &[], "vilu kill"),
+    (&["restart"], &[], "vilu restart [--now]"),
+    (
+        &["tab", "new"],
+        &[],
+        "vilu tab new [Agent] [dir] [-w branch] [-p prompt]",
+    ),
+    (&["tab", "send"], &["1"], "vilu tab send <tab> [text]"),
+    (
+        &["tab", "wait"],
+        &["1"],
+        "vilu tab wait <tab>... [--any] [--timeout 9m]",
+    ),
+    (&["tab", "show"], &["1"], "vilu tab show <tab> [--json]"),
+    (
+        &["tab", "diff"],
+        &["1"],
+        "vilu tab diff <tab> [rev] [--stat]",
+    ),
+    (&["tab", "capture"], &["1"], "vilu tab capture <tab> [-a]"),
+    (&["tab", "close"], &["1"], "vilu tab close <tab> [-f]"),
+    (&["tab", "list"], &[], "vilu tab list [--json]"),
+    (
+        &["hooks"],
+        &["install", "claude"],
+        "vilu hooks install|uninstall claude|codex|opencode",
+    ),
+    (&["skill"], &["show"], "vilu skill install|uninstall|show"),
+];
+
+#[test]
+fn every_command_refuses_what_it_does_not_take_and_says_how_it_is_called() {
+    // No server is asked: what is wrong is said before.
+    let socket = socket("usage");
+    let refused = |args: &[&str], said: String| {
+        let output = run(&socket, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(error(&output), format!("vilu: {said}\n"), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    };
+    for (name, needs, usage) in COMMANDS {
+        // An option it does not know, before the rest and after it. For
+        // `tab send`, what follows the tab is text, and is not looked at.
+        let before = [name, &["-x"], needs].concat();
+        refused(&before, format!("unknown option -x; usage: {usage}"));
+        let sends = name.ends_with(&["send"]);
+        if !sends {
+            let after = [name, needs, &["--nope"]].concat();
+            refused(&after, format!("unknown option --nope; usage: {usage}"));
+        }
+        // A word too many, where the words are counted.
+        let counted = !["send", "wait", "new", "diff"].contains(name.last().unwrap());
+        if counted {
+            let extra = [name, needs, &["more"]].concat();
+            refused(&extra, format!("unexpected argument more; usage: {usage}"));
+        }
+        // Too few, for those that need one.
+        if !needs.is_empty() {
+            refused(name, format!("missing argument; usage: {usage}"));
+        }
+    }
+    refused(
+        &["tab", "diff", "1", "HEAD", "more"],
+        "unexpected argument more; usage: vilu tab diff <tab> [rev] [--stat]".into(),
+    );
+    refused(
+        &["tab", "new", "Claude", "/tmp", "more"],
+        "unexpected argument more; usage: vilu tab new [Agent] [dir] [-w branch] [-p prompt]"
+            .into(),
+    );
+    // What an option takes, when it is not there.
+    for (args, takes) in [
+        (
+            &["tab", "wait", "1", "--timeout"][..],
+            "--timeout takes a time, as 9m",
+        ),
+        (
+            &["tab", "new", "-p"],
+            "-p takes a prompt, or - to read it from stdin",
+        ),
+        (
+            &["tab", "new", "--prompt"],
+            "--prompt takes a prompt, or - to read it from stdin",
+        ),
+        (&["tab", "new", "-w"], "-w takes a branch's name"),
+    ] {
+        let usage = COMMANDS
+            .iter()
+            .find(|(name, ..)| **name == args[..2])
+            .unwrap()
+            .2;
+        refused(args, format!("{takes}; usage: {usage}"));
+    }
+    refused(
+        &["tab", "wait", "1", "--timeout", "soon"],
+        "not a time: soon; as 30s, 9m or 2h".into(),
+    );
+    // An agent after its folder is not taken for a second folder.
+    refused(
+        &["tab", "new", "/tmp", "Claude"],
+        "unexpected argument Claude; usage: vilu tab new [Agent] [dir] [-w branch] [-p prompt]"
+            .into(),
+    );
+    // A command that is none, of vilu's or of one of its commands.
+    let tabs = "vilu tab new|send|wait|show|diff|capture|close|list";
+    refused(&["tab"], format!("missing argument; usage: {tabs}"));
+    refused(
+        &["tab", "open"],
+        format!("unknown command: tab open; usage: {tabs}"),
+    );
+    refused(
+        &["skill", "list"],
+        "unknown command: skill list; usage: vilu skill install|uninstall|show".into(),
+    );
+    refused(
+        &["hooks", "install", "gemini"],
+        "unknown command: hooks install gemini; \
+         usage: vilu hooks install|uninstall claude|codex|opencode"
+            .into(),
+    );
+    refused(
+        &["open"],
+        "unknown command: open; vilu --help lists them".into(),
+    );
+    // And vilu --help says each as the command itself does, but for the
+    // agents, which it names under it.
+    let help = said(&run(&socket, &["--help"]));
+    for (.., usage) in COMMANDS {
+        for word in usage.split_whitespace().filter(|word| !word.contains('|')) {
+            assert!(help.contains(word), "{usage}: {word}");
+        }
+    }
+}
+
+#[test]
+fn options_go_before_or_after_a_tab_which_every_command_names_the_same_way() {
+    let socket = socket("shape");
+    let mut server = Server::start(&socket, "cat");
+    // Two tabs in one folder, which has both their names, and one apart.
+    let folder = socket.parent().unwrap().join("twice");
+    std::fs::create_dir_all(&folder).unwrap();
+    let twice = folder.to_str().unwrap();
+    assert_eq!(said(&run(&socket, &["tab", "new", twice])), "%0");
+    assert_eq!(said(&run(&socket, &["tab", "new", "--", twice])), "%1");
+    assert_eq!(said(&run(&socket, &["tab", "new", "/"])), "%2");
+    // Their agents have said what they do, as a hook does.
+    for tab in 0..3 {
+        let done = run_in(&socket, Some(tab), &["set-state", "done", "Ready"]);
+        assert!(done.status.success());
+    }
+
+    // Each option, before the tab and after it, says the same.
+    for (before, after) in [
+        (&["ls", "--json"][..], &["tab", "list", "--json"][..]),
+        (
+            &["tab", "show", "--json", "%2"],
+            &["tab", "show", "%2", "--json"],
+        ),
+        (
+            &["tab", "capture", "-a", "3"],
+            &["tab", "capture", "3", "--all"],
+        ),
+        (
+            &["tab", "wait", "--any", "--timeout", "5s", "%0", "3"],
+            &["tab", "wait", "%0", "--timeout", "5s", "3", "--any"],
+        ),
+    ] {
+        let (before, after) = (run(&socket, before), run(&socket, after));
+        assert!(before.status.success(), "{}", text(&before));
+        // But for how long each has been done.
+        let since = |output: &Output| {
+            let said = said(output);
+            let end = said.find("\"since\":").unwrap_or(said.len());
+            said[..end].to_string()
+        };
+        assert_eq!(since(&before), since(&after));
+    }
+    assert_eq!(
+        said(&run(&socket, &["tab", "wait", "%0", "3"])),
+        "%0\tdone\tReady\n3\tdone\tReady"
+    );
+    assert_eq!(said(&run(&socket, &["tab", "wait", "%2"])), "Ready");
+
+    // A tab that is not there, or that two are, by every command that
+    // takes one: the same words, on stderr, and 1.
+    let commands = ["send", "wait", "show", "diff", "capture", "close"];
+    for command in commands {
+        for (name, wrong) in [
+            ("%9", "no tab %9".to_string()),
+            ("9", "no tab 9".to_string()),
+            ("0", "no tab 0".to_string()),
+            ("nowhere", "no tab nowhere".to_string()),
+            (
+                "twice",
+                "more than one tab is twice; give its number".to_string(),
+            ),
+        ] {
+            let args = match command {
+                "send" => vec!["tab", command, name, "hello"],
+                _ => vec!["tab", command, name],
+            };
+            let output = run(&socket, &args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            assert_eq!(error(&output), format!("vilu: {wrong}\n"), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+        }
+    }
+    assert_eq!(tabs(&socket).len(), 3);
+
+    // What follows the tab in `tab send` is text, dashes and all; with
+    // none, or `-`, it is read from stdin; and an empty pipe is nothing.
+    let dashed = ["tab", "send", "--", "%2", "--force", "-x", "--", "y"];
+    for (args, piped) in [
+        (&dashed[..], None),
+        (&["tab", "send", "%2"], Some("piped in\n")),
+        (&["tab", "send", "%2", "-"], Some("by a dash\n")),
+    ] {
+        let sent = match piped {
+            Some(piped) => run_with(&socket, args, piped),
+            None => run(&socket, args),
+        };
+        assert!(sent.status.success(), "{}", text(&sent));
+        // Its agent is at work on that, and says it is done.
+        let done = run_in(&socket, Some(2), &["set-state", "done"]);
+        assert!(done.status.success());
+    }
+    for nothing in [&["tab", "send", "%2"][..], &["tab", "send", "%2", "-"]] {
+        let output = run(&socket, nothing);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            error(&output),
+            "vilu: nothing to send: give it, or pipe it in\n"
+        );
+    }
+    let prompt = run(&socket, &["tab", "new", "Claude", "-p", "-"]);
+    assert_eq!(
+        error(&prompt),
+        "vilu: nothing to read the prompt from: pipe it in\n"
+    );
+    let start = Instant::now();
+    let screen = loop {
+        let screen = said(&run(&socket, &["tab", "capture", "%2"]));
+        if screen.contains("by a dash") {
+            break screen;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{screen}");
+        sleep(Duration::from_millis(50));
+    };
+    assert!(
+        screen.contains("--force -x -- y") && screen.contains("piped in"),
+        "{screen}"
+    );
+
+    // Closed with the option first; and a word after `kill` stops nothing.
+    assert!(run(&socket, &["tab", "close", "-f", "%2"]).status.success());
+    assert!(
+        run(&socket, &["tab", "close", "%1", "--force"])
+            .status
+            .success()
+    );
+    assert_eq!(tabs(&socket).len(), 1);
+    assert!(!run(&socket, &["kill", "now"]).status.success());
+    assert!(run(&socket, &["ls"]).status.success());
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn a_server_older_than_a_command_is_said_to_be_by_each_one_the_same_way() {
+    use std::os::unix::fs::DirBuilderExt;
+    let socket = socket("older");
+    let folder = socket.parent().unwrap().to_path_buf();
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&folder).unwrap();
+    // A server as 0.7.6 was: it does not know `Tabs` or `TabOpen`, and
+    // closes the socket on them; `%7` is to it a folder's name.
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let answer = match receive::<ToServer>(&mut stream).await {
+                    Ok(Some(ToServer::Tabs | ToServer::TabOpen { .. })) => continue,
+                    Ok(Some(
+                        ToServer::TabSend { tab, .. }
+                        | ToServer::TabState { tab }
+                        | ToServer::TabCapture { tab, .. }
+                        | ToServer::TabClose { tab, .. },
+                    )) => ToClient::Error(format!("no tab {tab}")),
+                    Ok(Some(ToServer::TabNew { .. })) => ToClient::Text("1".into()),
+                    _ => ToClient::Text("an old server".into()),
+                };
+                let _ = send(&mut stream, &answer).await;
+            }
+        });
+    });
+
+    let older = "vilu: the server running is older than this vilu: \
+                 vilu restart brings this one in\n";
+    for command in [
+        &["ls", "--json"][..],
+        &["tab", "list", "--json"],
+        &["tab", "show", "1"],
+        &["tab", "diff", "1"],
+        &["tab", "new", "Claude", "-p", "a prompt"],
+        &["tab", "send", "%7", "hello"],
+        &["tab", "wait", "%7"],
+        &["tab", "capture", "%7"],
+        &["tab", "close", "%7"],
+    ] {
+        let output = run(&socket, command);
+        assert_eq!(output.status.code(), Some(1), "{command:?}");
+        assert_eq!(error(&output), older, "{command:?}");
+        assert!(output.stdout.is_empty(), "{command:?}");
+    }
+    // What it does know is still asked of it, as 0.7.6 asked.
+    assert_eq!(said(&run(&socket, &["ls"])), "an old server");
+    assert_eq!(said(&run(&socket, &["tab", "new"])), "1");
+    assert_eq!(
+        error(&run(&socket, &["tab", "capture", "7"])),
+        "vilu: no tab 7\n"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
 }

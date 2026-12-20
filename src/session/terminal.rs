@@ -248,6 +248,12 @@ impl Terminal {
 
     /// Text pasted: marked as a paste for a program that asked for that, so
     /// it isn't run line by line.
+    /// Whether its program takes a paste as one, and not as keys typed: a
+    /// program that reads prompts does, once it is ready to.
+    pub fn takes_paste(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn paste(&self, text: &str) {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let bytes = match bracketed {

@@ -54,19 +54,30 @@ COMMANDS
 
 FROM A SHELL
   vilu           attach, starting the server
-  vilu ls        the tabs, and what each agent is doing
+  vilu ls        the tabs, and what each agent is doing; --json
+                 for a program to read
   vilu kill      stop the server and every agent
   vilu restart   a new server once no agent works; they resume
-  vilu tab new [Agent] [dir]
-                 open a tab, starting Agent
+  vilu tab new [Agent] [dir] [-w branch] [-p prompt]
+                 open a tab, starting Agent; in a new git worktree
+                 of branch; with a first prompt; prints its id, %7
   vilu tab send 2 "text"
-                 type text to tab 2's agent, and Enter
-  vilu tab wait 2
-                 until tab 2's agent is done; exits 2 if it needs you
+                 type text to tab 2's agent, and Enter; ends with 2
+                 if it needs you, and nothing is typed
+  vilu tab wait 2 [--timeout 9m]
+                 until tab 2's agent is done; ends with 2 if it
+                 needs you, 3 if it closed or its agent left, 4 if
+                 the timeout passed; several tabs, or --any of them
+  vilu tab show 2
+                 its agent, state, folder, branch and changes
+  vilu tab diff 2 [rev]
+                 what changed there, as :changes; --stat the files
   vilu tab close 2
                  close tab 2; -f if something runs there
   vilu tab capture 2
                  the text on tab 2's screen; -a with its history
+                 A tab is its number, its folder's name, or its id
+                 as %7. vilu --help says the rest.
   vilu hooks install claude|codex
                  let tabs know when an agent waits or is done,
                  and resume it after a reboot

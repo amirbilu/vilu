@@ -12,7 +12,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use alacritty_terminal::event::Event as TermEvent;
@@ -162,7 +162,34 @@ pub struct Tab {
     /// Its agent's hooks have spoken: what it says it is doing can be
     /// waited on.
     hooked: bool,
+    /// A program was seen in front of its shell, as an agent is.
+    ran: bool,
+    /// That program has left since, and no agent's hooks have spoken after:
+    /// what is typed there now goes to the shell, and is no agent's work.
+    gone: bool,
+    /// It left in the middle of its work, or never came to take the prompt
+    /// kept for it: `vilu tab wait` says so, where it would wait for ever.
+    died: bool,
+    /// The agent started in it, by the name `:tabnew` takes, while it runs.
+    pub agent: Option<String>,
+    /// The tab whose agent opened this one, with `vilu tab new`.
+    pub parent: Option<usize>,
+    /// A first prompt, kept until its agent can take it, and since when.
+    pending: Option<(String, Instant)>,
+    /// Its program printed since the last tick.
+    fresh: bool,
 }
+
+/// An agent that has not come to take its first prompt by now did not
+/// start: the prompt is dropped, and not typed to whatever is there.
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
+
+/// What `vilu tab send` is told of a tab that waits for the person, and the
+/// client ends with 2 on reading, as `vilu tab wait` does.
+pub const WAITS: &str = "waits for the user";
+
+/// The tabs one agent's tab may have open at once that it opened itself.
+const CHILDREN: usize = 8;
 
 /// What an agent says it is doing, with `vilu set-state` from its hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,6 +605,7 @@ impl App {
         if let (Some((name, command)), Some(tab)) = (start, self.tabs.last_mut()) {
             let (command, session) = agents::begin(&name, &command);
             tab.terminal.write(format!("{command}\r").into_bytes());
+            tab.agent = Some(name);
             tab.session = session;
             tab.resuming = tab.session.is_some();
         }
@@ -623,6 +651,13 @@ impl App {
             resuming: false,
             agent_cwd: None,
             hooked: false,
+            ran: false,
+            gone: false,
+            died: false,
+            agent: None,
+            parent: None,
+            pending: None,
+            fresh: false,
         });
         Ok(id)
     }
@@ -664,11 +699,26 @@ impl App {
     pub fn saved(&mut self) -> Saved {
         for tab in &mut self.tabs {
             match tab.terminal.busy() {
-                true => tab.resuming = false,
+                true => {
+                    tab.resuming = false;
+                    tab.ran = true;
+                }
                 false if !tab.resuming => {
                     tab.session = None;
                     tab.agent_cwd = None;
                     tab.changes.editing = None;
+                    // Its agent was there and is not: nothing more comes of
+                    // what it was doing, or of what it was asking.
+                    if std::mem::take(&mut tab.ran) {
+                        tab.gone = true;
+                        tab.agent = None;
+                        if tab.state.is_some() {
+                            tab.state = None;
+                            tab.since = Some(Instant::now());
+                            tab.said = Some("the agent exited".into());
+                            tab.died = true;
+                        }
+                    }
                 }
                 false => {}
             }
@@ -1810,6 +1860,7 @@ impl App {
         let called = tab.rang || tab.state == Some(State::Waiting);
         tab.rang |= state != State::Working && !seen;
         tab.hooked = true;
+        (tab.gone, tab.died) = (false, false);
         let now = (state != State::Done).then_some(state);
         // Once, as it begins to: not again for each thing it says after.
         self.bell |= !called && !seen && (tab.rang || now == Some(State::Waiting));
@@ -1836,6 +1887,7 @@ impl App {
             return Action::Nothing;
         };
         tab.hooked = true;
+        (tab.gone, tab.died) = (false, false);
         if tab.state.is_some() {
             tab.since = Some(Instant::now());
         }
@@ -1849,8 +1901,10 @@ impl App {
     /// The session of tab `id`'s agent, from its hooks.
     pub fn set_session(&mut self, id: usize, session: Session) -> Action {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.agent.get_or_insert_with(|| session.agent.clone());
             tab.session = Some(session);
             tab.hooked = true;
+            (tab.gone, tab.died) = (false, false);
         }
         Action::Nothing
     }
@@ -1986,6 +2040,7 @@ impl App {
             return Action::Nothing;
         };
         tab.printed |= matches!(event, TermEvent::Wakeup);
+        tab.fresh |= matches!(event, TermEvent::Wakeup);
         match event {
             TermEvent::ChildExit(_) | TermEvent::Exit => {
                 let name = tab.name.clone();
@@ -2065,13 +2120,62 @@ impl App {
             changed |= self.moved(id, folder);
         }
         let ids: Vec<usize> = self.tabs.iter().map(|tab| tab.id).collect();
-        for id in ids {
+        for &id in &ids {
             self.ask_git(id);
+        }
+        for id in ids {
+            changed |= self.give_prompt(id);
         }
         if changed {
             self.sync_all();
         }
         changed
+    }
+
+    /// Give tab `id`'s agent the first prompt kept for it, once it can take
+    /// one: it is in front of the shell, it takes a paste as one, and it
+    /// has printed nothing for a tick, as when it sits at its input. An
+    /// agent whose hooks are installed has also said it started, which it
+    /// does not while it still asks whether to trust the folder. Whether
+    /// anything changed.
+    fn give_prompt(&mut self, id: usize) -> bool {
+        let hooks = self.without_hooks;
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return false;
+        };
+        let fresh = std::mem::take(&mut tab.fresh);
+        let Some((_, since)) = &tab.pending else {
+            return false;
+        };
+        // Its hooks will speak, if it is one whose hooks are installed.
+        let speaks = tab.agent.as_ref().is_some_and(|name| {
+            matches!(name.as_str(), "Claude" | "Codex")
+                && hooks(&[(name.clone(), String::new())]).is_empty()
+        });
+        let asking = tab.state == Some(State::Waiting);
+        let ready = tab.terminal.busy()
+            && tab.terminal.takes_paste()
+            && !fresh
+            && !asking
+            && (tab.hooked || !speaks);
+        if !ready {
+            if since.elapsed() < STARTS_WITHIN {
+                return false;
+            }
+            tab.pending = None;
+            tab.said = Some("the agent did not start".into());
+            tab.died = true;
+            return true;
+        }
+        let Some((prompt, _)) = tab.pending.take() else {
+            return false;
+        };
+        tab.terminal.paste(&prompt);
+        tab.terminal.key(KeyEvent::from(KeyCode::Enter));
+        if tab.hooked {
+            self.set_state(id, State::Working, None);
+        }
+        true
     }
 
     /// Ask git about tab `id`'s repository, off to the side, if it may have
@@ -2192,10 +2296,19 @@ impl App {
         true
     }
 
-    /// One line for `vilu ls`.
-    /// The tab `name` names: its number, counted from 1, or its folder's
-    /// name, if one tab has it.
+    /// The tab `name` names: its id as `%7`, its number, counted from 1,
+    /// or its folder's name, if one tab has it. The client's `find` says
+    /// the same of the same name.
     fn tab_named(&self, name: &str) -> Result<usize, String> {
+        // `%7` is the tab with that id, which it keeps while it is open:
+        // its number is one less each time a tab before it closes.
+        if let Some(id) = name.strip_prefix('%') {
+            return id
+                .parse()
+                .ok()
+                .filter(|&id| self.tab(id).is_some())
+                .ok_or_else(|| format!("no tab {name}"));
+        }
         if let Ok(number) = name.parse::<usize>() {
             return number
                 .checked_sub(1)
@@ -2214,6 +2327,51 @@ impl App {
     /// `vilu tab new`: a tab in `dir`, starting `agent` if one is named, for
     /// no client in particular. Its number.
     pub fn tab_new(&mut self, agent: &str, dir: &Path) -> Result<String, String> {
+        self.tab_start(agent, dir)?;
+        Ok(self.tabs.len().to_string())
+    }
+
+    /// `vilu tab new`, as a newer client asks it: also with a first
+    /// `prompt`, kept for the agent until it can take it, and the tab the
+    /// command was run in as `parent`. Its id, as `%7`.
+    ///
+    /// A tab an agent opened opens none itself, and one tab has only so
+    /// many open at once: an agent that starts agents that start agents
+    /// would not be stopped by anyone reading along.
+    pub fn tab_open(
+        &mut self,
+        agent: &str,
+        dir: &Path,
+        prompt: Option<String>,
+        parent: Option<usize>,
+    ) -> Result<String, String> {
+        // A tab that has closed since is nobody's parent.
+        let parent = parent.filter(|&id| self.tab(id).is_some());
+        if let Some(id) = parent {
+            if self.tab(id).is_some_and(|tab| tab.parent.is_some()) {
+                return Err("a tab that an agent opened opens no tabs of its own".into());
+            }
+            let children = self.tabs.iter().filter(|tab| tab.parent == Some(id));
+            if children.count() >= CHILDREN {
+                return Err(format!(
+                    "this tab has {CHILDREN} tabs open that it opened: close some first"
+                ));
+            }
+        }
+        if prompt.is_some() && agent.is_empty() {
+            return Err("a prompt is for an agent: name one, as in vilu tab new Claude".into());
+        }
+        let id = self.tab_start(agent, dir)?;
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.parent = parent;
+            tab.pending = prompt.map(|prompt| (prompt, Instant::now()));
+        }
+        Ok(format!("%{id}"))
+    }
+
+    /// A new tab in `dir`, starting `agent` if one is named, for no client
+    /// in particular. Its id.
+    fn tab_start(&mut self, agent: &str, dir: &Path) -> Result<usize, String> {
         let start = self.agent_named(agent)?;
         if !dir.is_dir() {
             return Err(format!("no such folder: {}", dir.display()));
@@ -2226,10 +2384,11 @@ impl App {
             .map_or(agent_size(Size { cols: 80, rows: 24 }, true), |view| {
                 agent_size(view.size, view.side_open)
             });
-        self.spawn(dir.to_path_buf(), size)
+        let id = self
+            .spawn(dir.to_path_buf(), size)
             .map_err(|err| format!("could not start a tab: {err}"))?;
         self.begin(start);
-        Ok(self.tabs.len().to_string())
+        Ok(id)
     }
 
     /// `vilu tab close`: as `:q` on the tab, or `:q!` with `force`. The
@@ -2247,17 +2406,24 @@ impl App {
 
     /// `vilu tab send`: type `text` to tab `name`'s program and press Enter,
     /// as a prompt of the config's is. Not while its agent is at work: the
-    /// text would land in the middle of it. Its agent is at work from now,
-    /// so that waiting for it waits for this.
+    /// text would land in the middle of it. Nor while it waits for you. Its
+    /// agent is at work from now, so that waiting for it waits for this.
     pub fn send_to(&mut self, name: &str, text: &str) -> Result<String, String> {
         let id = self.tab_named(name)?;
         let tab = self.tab(id).ok_or("no such tab")?;
-        if tab.state == Some(State::Working) {
+        if tab.state == Some(State::Working) || tab.pending.is_some() {
             return Err(format!("tab {name} is working; vilu tab wait {name} first"));
+        }
+        // What is typed would be taken for the answer, as from the diff.
+        if tab.state == Some(State::Waiting) {
+            return Err(format!(
+                "tab {name} {WAITS}: it asks them something, and nothing is typed there"
+            ));
         }
         tab.terminal.paste(text);
         tab.terminal.key(KeyEvent::from(KeyCode::Enter));
-        if tab.hooked {
+        // With its agent gone, this went to the shell: no agent is at work.
+        if tab.hooked && !tab.gone {
             self.set_state(id, State::Working, None);
         }
         Ok(String::new())
@@ -2267,6 +2433,17 @@ impl App {
     /// what it said. Only an agent whose hooks speak can be waited on.
     pub fn tab_state(&self, name: &str) -> Result<String, String> {
         let tab = self.tab(self.tab_named(name)?).ok_or("no such tab")?;
+        // Its first prompt is yet to be given: at work, as far as one who
+        // waits for it is concerned.
+        if tab.pending.is_some() {
+            return Ok("working\t".into());
+        }
+        if tab.died {
+            return Ok(format!(
+                "exited\t{}",
+                tab.said.as_deref().unwrap_or_default()
+            ));
+        }
         if !tab.hooked {
             return Err(format!(
                 "tab {name}'s agent has not said what it is doing; \
@@ -2320,6 +2497,61 @@ impl App {
         }
     }
 
+    /// `vilu ls --json`: every tab, for a program to read. Fields are only
+    /// ever added to it.
+    pub fn tabs_json(&self) -> String {
+        use serde_json::{Value, json};
+        let path = |path: &Path| path.to_string_lossy().into_owned();
+        let tabs: Vec<Value> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(at, tab)| {
+                let state = match tab.state {
+                    _ if tab.pending.is_some() => "starting",
+                    _ if tab.died => "exited",
+                    Some(State::Working) => "working",
+                    Some(State::Waiting) => "waiting",
+                    Some(State::Done) | None if tab.hooked => "done",
+                    _ => "unknown",
+                };
+                let git = tab.changes.git.as_ref().map(|git| {
+                    let files: Vec<Value> = git
+                        .files
+                        .iter()
+                        .map(|file| json!({"status": file.status, "path": file.path}))
+                        .collect();
+                    json!({
+                        "root": path(&git.root),
+                        "branch": git.branch,
+                        "base": git.base,
+                        "against": git.against,
+                        "files": files,
+                    })
+                });
+                json!({
+                    "id": tab.id,
+                    "number": at + 1,
+                    "name": tab.name,
+                    "cwd": path(&tab.cwd),
+                    "agent": tab.agent,
+                    "running": tab.terminal.busy(),
+                    "state": state,
+                    "since": tab.since.map(|since| since.elapsed().as_secs()),
+                    "said": tab.said,
+                    "editing": tab.changes.editing.as_deref().map(path),
+                    "session": tab.session.as_ref().map(|session| &session.id),
+                    "parent": tab.parent,
+                    "unseen": tab.rang,
+                    "shown": self.seen(tab.id),
+                    "git": git,
+                })
+            })
+            .collect();
+        json!({"vilu": env!("CARGO_PKG_VERSION"), "tabs": tabs}).to_string()
+    }
+
+    /// What `vilu ls` says: the server, then a line for each tab.
     pub fn summary(&self) -> String {
         let pid = std::process::id();
         let up = self.started.elapsed().as_secs();

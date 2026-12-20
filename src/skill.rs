@@ -28,16 +28,22 @@ fn file(root: &Path) -> PathBuf {
     root.join("vilu").join("SKILL.md")
 }
 
-/// `vilu skill …`.
+/// `vilu skill install|uninstall|show`.
 pub fn run(args: &[String]) -> Result {
-    match args.first().map(String::as_str) {
-        Some("install") => install(),
-        Some("uninstall") => uninstall(),
-        Some("show") => {
+    const SKILLS: crate::args::Usage = crate::args::Usage {
+        line: "vilu skill install|uninstall|show",
+        flags: &[],
+        rest: (1, 1),
+        text_after: None,
+    };
+    match SKILLS.given(args)?.rest[0].as_str() {
+        "install" => install(),
+        "uninstall" => uninstall(),
+        "show" => {
             print!("{SKILL}");
             Ok(())
         }
-        _ => Err("skill install, skill uninstall or skill show".into()),
+        other => Err(SKILLS.unknown("skill", other)),
     }
 }
 
@@ -99,6 +105,8 @@ mod tests {
             "tab new",
             "tab send",
             "tab wait",
+            "tab show",
+            "tab diff",
             "tab capture",
             "tab close",
         ] {

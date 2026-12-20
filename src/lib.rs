@@ -3,6 +3,7 @@
 mod agent;
 mod agents;
 mod app;
+mod args;
 #[cfg(test)]
 mod chance;
 mod changes;
@@ -29,11 +30,21 @@ pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// `vilu hooks install|uninstall <agent>`.
 pub fn hooks(args: &[String]) -> Result {
-    let agent = args.get(1).map(String::as_str);
-    match args.first().map(String::as_str) {
-        Some("install") => hooks::install(agent),
-        Some("uninstall") => hooks::uninstall(agent),
-        _ => Err("hooks install <agent>, or hooks uninstall <agent>".into()),
+    const HOOKS: args::Usage = args::Usage {
+        line: "vilu hooks install|uninstall claude|codex|opencode",
+        flags: &[],
+        rest: (2, 2),
+        text_after: None,
+    };
+    let given = HOOKS.given(args)?;
+    let agent = given.rest[1].as_str();
+    if !["claude", "codex", "opencode"].contains(&agent) {
+        return Err(HOOKS.unknown("hooks", &given.rest.join(" ")));
+    }
+    match given.rest[0].as_str() {
+        "install" => hooks::install(Some(agent)),
+        "uninstall" => hooks::uninstall(Some(agent)),
+        other => Err(HOOKS.unknown("hooks", other)),
     }
 }
 
