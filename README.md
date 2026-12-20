@@ -44,7 +44,7 @@ Linux and macOS. Or with cargo:
 <details>
 <summary>Options, macOS, uninstalling</summary>
 
-- `VILU_INSTALL_DIR` (default `~/.local/bin`), `VILU_VERSION=v0.7.5`,
+- `VILU_INSTALL_DIR` (default `~/.local/bin`), `VILU_VERSION=v0.7.6`,
   `VILU_ICONS=0` without a [Nerd Font](https://www.nerdfonts.com).
 - macOS: use a 24-bit color terminal, and "Option as Meta" for agents'
   Option keys.
