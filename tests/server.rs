@@ -979,6 +979,52 @@ fn a_tab_s_changes_are_read_and_a_tab_is_opened_in_a_worktree() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+#[tokio::test]
+async fn a_tab_is_switched_to_from_outside_and_its_keys_are_not_the_program_s() {
+    let socket = socket("switch");
+    let mut server = Server::start(&socket, "cat");
+    let (tmp, root) = (
+        said(&run(&socket, &["tab", "new", "/tmp"])),
+        said(&run(&socket, &["tab", "new", "/"])),
+    );
+    let shown = |socket: &Path| -> Vec<bool> {
+        let shown = |tab: &serde_json::Value| tab["shown"].as_bool().unwrap();
+        tabs(socket).iter().map(shown).collect()
+    };
+    // With nobody attached, it is what the next window finds.
+    assert!(run(&socket, &["tab", "switch", &tmp]).status.success());
+    let mut window = attach(&socket, 80, 16).await;
+    frames_until(&mut window, "1 tmp").await;
+    assert_eq!(shown(&socket), [true, false]);
+
+    // Switched, the window shows the other tab and says why.
+    let switched = run(&socket, &["tab", "switch", &root]);
+    assert!(switched.status.success() && switched.stdout.is_empty());
+    frames_until(&mut window, "vilu tab switch: tab 2").await;
+    assert_eq!(shown(&socket), [false, true]);
+    // What is typed now is not the program's: it was typed for another tab.
+    type_text(&mut window, "xyzzy").await;
+    press(&mut window, KeyCode::Enter, KeyModifiers::NONE).await;
+    sleep(Duration::from_millis(300));
+    assert!(!said(&run(&socket, &["tab", "capture", &root])).contains("xyzzy"));
+    // `i` types to it, as anywhere in Normal mode.
+    type_text(&mut window, "ihello").await;
+    frames_until(&mut window, "hello").await;
+    assert!(said(&run(&socket, &["tab", "capture", &root])).contains("hello"));
+
+    // To the tab a window already shows, nothing changes: it is still
+    // typed to. By its number or its folder's name too.
+    assert!(run(&socket, &["tab", "switch", "2"]).status.success());
+    type_text(&mut window, " again").await;
+    frames_until(&mut window, "again").await;
+    assert!(run(&socket, &["tab", "switch", "tmp"]).status.success());
+    assert_eq!(shown(&socket), [true, false]);
+
+    assert!(run(&socket, &["kill"]).status.success());
+    assert!(server.exits());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
 #[test]
 fn of_two_servers_started_at_once_one_stays() {
     let socket = socket("race");
@@ -1184,7 +1230,7 @@ fn run_with(socket: &Path, args: &[&str], piped: &str) -> Output {
 
 /// Every command, what it needs at the least, and how it says it is
 /// called.
-const COMMANDS: [(&[&str], &[&str], &str); 13] = [
+const COMMANDS: [(&[&str], &[&str], &str); 14] = [
     (&["ls"], &[], "vilu ls [--json]"),
     (&["kill"], &[], "vilu kill"),
     (&["restart"], &[], "vilu restart [--now]"),
@@ -1206,6 +1252,7 @@ const COMMANDS: [(&[&str], &[&str], &str); 13] = [
         "vilu tab diff <tab> [rev] [--stat]",
     ),
     (&["tab", "capture"], &["1"], "vilu tab capture <tab> [-a]"),
+    (&["tab", "switch"], &["1"], "vilu tab switch <tab>"),
     (&["tab", "close"], &["1"], "vilu tab close <tab> [-f]"),
     (&["tab", "list"], &[], "vilu tab list [--json]"),
     (
@@ -1290,7 +1337,7 @@ fn every_command_refuses_what_it_does_not_take_and_says_how_it_is_called() {
             .into(),
     );
     // A command that is none, of vilu's or of one of its commands.
-    let tabs = "vilu tab new|send|wait|show|diff|capture|close|list";
+    let tabs = "vilu tab new|send|wait|show|diff|capture|switch|close|list";
     refused(&["tab"], format!("missing argument; usage: {tabs}"));
     refused(
         &["tab", "open"],
@@ -1371,7 +1418,7 @@ fn options_go_before_or_after_a_tab_which_every_command_names_the_same_way() {
 
     // A tab that is not there, or that two are, by every command that
     // takes one: the same words, on stderr, and 1.
-    let commands = ["send", "wait", "show", "diff", "capture", "close"];
+    let commands = ["send", "wait", "show", "diff", "capture", "switch", "close"];
     for command in commands {
         for (name, wrong) in [
             ("%9", "no tab %9".to_string()),
@@ -1475,7 +1522,9 @@ fn a_server_older_than_a_command_is_said_to_be_by_each_one_the_same_way() {
             let listener = tokio::net::UnixListener::from_std(listener).unwrap();
             while let Ok((mut stream, _)) = listener.accept().await {
                 let answer = match receive::<ToServer>(&mut stream).await {
-                    Ok(Some(ToServer::Tabs | ToServer::TabOpen { .. })) => continue,
+                    Ok(Some(
+                        ToServer::Tabs | ToServer::TabOpen { .. } | ToServer::TabSwitch { .. },
+                    )) => continue,
                     Ok(Some(
                         ToServer::TabSend { tab, .. }
                         | ToServer::TabState { tab }
@@ -1501,6 +1550,8 @@ fn a_server_older_than_a_command_is_said_to_be_by_each_one_the_same_way() {
         &["tab", "send", "%7", "hello"],
         &["tab", "wait", "%7"],
         &["tab", "capture", "%7"],
+        &["tab", "switch", "%7"],
+        &["tab", "switch", "1"],
         &["tab", "close", "%7"],
     ] {
         let output = run(&socket, command);

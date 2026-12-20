@@ -94,6 +94,9 @@ pub enum ToServer {
         prompt: Option<String>,
         parent: Option<usize>,
     },
+    /// `vilu tab switch`: show a tab, by its id, number or folder, in
+    /// every attached client.
+    TabSwitch { tab: String },
 }
 
 /// What the server says to a client.

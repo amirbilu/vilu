@@ -144,7 +144,7 @@ const LS: Usage = usage("vilu ls [--json]", &[JSON], 0, 0);
 const KILL: Usage = usage("vilu kill", &[], 0, 0);
 const RESTART: Usage = usage("vilu restart [--now]", &[NOW], 0, 0);
 const TAB: Usage = usage(
-    "vilu tab new|send|wait|show|diff|capture|close|list",
+    "vilu tab new|send|wait|show|diff|capture|switch|close|list",
     &[],
     1,
     usize::MAX,
@@ -171,6 +171,7 @@ const WAIT: Usage = usage(
 const SHOW: Usage = usage("vilu tab show <tab> [--json]", &[JSON], 1, 1);
 const DIFF: Usage = usage("vilu tab diff <tab> [rev] [--stat]", &[STAT], 1, 2);
 const CAPTURE: Usage = usage("vilu tab capture <tab> [-a]", &[ALL], 1, 1);
+const SWITCH: Usage = usage("vilu tab switch <tab>", &[], 1, 1);
 const CLOSE: Usage = usage("vilu tab close <tab> [-f]", &[FORCE], 1, 1);
 const LIST: Usage = usage("vilu tab list [--json]", &[JSON], 0, 0);
 
@@ -314,7 +315,7 @@ fn read(text: Option<String>, nothing: &str) -> Result<String> {
     }
 }
 
-/// `vilu tab new|send|wait|show|diff|capture|close|list`: the tabs, from
+/// `vilu tab new|send|wait|show|diff|capture|switch|close|list`: the tabs, from
 /// outside them, as a script or another tab's agent would.
 pub fn tab(args: &[String]) -> Result {
     let rest = args.get(1..).unwrap_or_default();
@@ -428,6 +429,12 @@ pub fn tab(args: &[String]) -> Result {
             };
             println!("{}", opened?);
             Ok(())
+        }
+        "switch" => {
+            let given = SWITCH.given(rest)?;
+            let tab = &given.rest[0];
+            let switch = ToServer::TabSwitch { tab: tab.clone() };
+            ask_tab(tab, switch).map_err(newer).map(|_| ())
         }
         "close" => {
             let given = CLOSE.given(rest)?;

@@ -1,6 +1,6 @@
 ---
 name: vilu
-description: Start other coding agents (Claude Code, Codex, OpenCode) in tabs of vilu, the user's terminal agent multiplexer, hand them work, wait for them and read what they changed and said, with the `vilu` command. Use when the VILU_TAB environment variable is set and the user asks to run work in another agent or tab, to try something several ways in parallel, to check on or wait for another tab's agent, or to read what one shows or changed; or whenever the user mentions vilu tabs.
+description: Start other coding agents (Claude Code, Codex, OpenCode) in tabs of vilu, the user's terminal agent multiplexer, hand them work, wait for them and read what they changed and said, with the `vilu` command. Use when the VILU_TAB environment variable is set and the user asks to run work in another agent or tab, to try something several ways in parallel, to check on or wait for another tab's agent, or to read what one shows or changed, or to be shown a tab; or whenever the user mentions vilu tabs.
 ---
 
 # vilu
@@ -22,6 +22,7 @@ vilu tab wait <tab>... [--any] [--timeout 9m]
 vilu tab show <tab> [--json]         # its agent, state, folder, branch and changed files
 vilu tab diff <tab> [rev] [--stat]   # what changed there since its branch left main, or since rev
 vilu tab capture <tab> [-a]          # the text on its screen; -a adds what scrolled off the top
+vilu tab switch <tab>                # show that tab to the user, in every window they have open on vilu
 vilu tab close <tab> [-f]            # close it; -f even if a program still runs there
 ```
 
@@ -57,3 +58,4 @@ Anything else that goes wrong ends with 1, and says why on stderr.
 - Before `tab send`, see that `running` is true in `vilu ls --json`: with no agent in front, the text goes to the tab's shell as a command.
 - Close the tabs you opened once their work is read, unless the user wants to look. Only use `-f` on tabs you opened. Leave worktrees and branches for the user, and say where they are.
 - The user sees every tab. Don't type into a tab the user is working in.
+- `tab switch` moves what the user is looking at, and they may be typing: use it only when they asked to be shown a tab. To say that a tab needs them, tell them its number instead; vilu already marks it.

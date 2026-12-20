@@ -489,6 +489,16 @@ fn hear(app: &mut App, clients: &mut HashMap<usize, Client>, id: usize, said: To
             }
             Action::Redraw
         }
+        ToServer::TabSwitch { tab } => {
+            let answer = app.tab_switch(&tab);
+            if let Some(client) = clients.get(&id) {
+                tell(
+                    &client.out,
+                    &answer.map_or_else(ToClient::Error, ToClient::Text),
+                );
+            }
+            Action::Redraw
+        }
         ToServer::TabClose { tab, force } => {
             let answer = app.tab_close(&tab, force);
             if let Some(client) = clients.get(&id) {

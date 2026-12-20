@@ -72,6 +72,8 @@ FROM A SHELL
                  its agent, state, folder, branch and changes
   vilu tab diff 2 [rev]
                  what changed there, as :changes; --stat the files
+  vilu tab switch 2
+                 show tab 2 in every attached window, in Normal mode
   vilu tab close 2
                  close tab 2; -f if something runs there
   vilu tab capture 2

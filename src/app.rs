@@ -2391,6 +2391,38 @@ impl App {
         Ok(id)
     }
 
+    /// `vilu tab switch`: show tab `name` in every attached client, as `gt`
+    /// goes to it, and to the next client to attach. One that shows it
+    /// already is left as it is. In the others the keys are vilu's there,
+    /// and not the program's as after `gt`: someone typing as the tab
+    /// changed under them types nothing to another agent. Each is told why
+    /// it moved.
+    pub fn tab_switch(&mut self, name: &str) -> Result<String, String> {
+        let id = self.tab_named(name)?;
+        let at = self.tabs.iter().position(|tab| tab.id == id);
+        let label = self.tab(id).map(|tab| tab.name.clone()).unwrap_or_default();
+        let message = format!(
+            "vilu tab switch: tab {} {label}; i types to it",
+            at.map_or(0, |at| at + 1)
+        );
+        let elsewhere: Vec<usize> = self
+            .views
+            .iter()
+            .filter(|(_, view)| view.tab != Some(id))
+            .map(|(client, _)| *client)
+            .collect();
+        for client in elsewhere {
+            self.show_tab(client, Some(id));
+            if let Some(view) = self.views.get_mut(&client) {
+                view.mode = Mode::Normal;
+                view.message = Some(message.clone());
+            }
+            self.read_terminal(client);
+        }
+        self.recent = Some(id);
+        Ok(String::new())
+    }
+
     /// `vilu tab close`: as `:q` on the tab, or `:q!` with `force`. The
     /// last tab closed leaves the server, and its clients on the start
     /// screen.

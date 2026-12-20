@@ -81,6 +81,7 @@ vilu tab wait $t --timeout 9m  # until it's done: 0, 2 it needs you, 3 it closed
 vilu tab diff $t               # what it changed since its branch left main; --stat for the files
 vilu tab capture $t            # the text on its screen; -a with what scrolled off
 vilu tab send $t "And the tests?"                   # a tab is its id, its number or its folder's name
+vilu tab switch $t             # show it in every attached window, as gt goes to it
 vilu tab close $t              # -f if something still runs there
 ```
 

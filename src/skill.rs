@@ -108,6 +108,7 @@ mod tests {
             "tab show",
             "tab diff",
             "tab capture",
+            "tab switch",
             "tab close",
         ] {
             assert!(SKILL.contains(&format!("vilu {command}")), "{command}");

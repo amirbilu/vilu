@@ -35,6 +35,8 @@ vilu: a vim-inspired agent multiplexer
       [--stat]                   main, or since rev, as :changes counts it
   vilu tab capture <tab> [-a]    the text on its screen; -a with what
                                  scrolled off the top
+  vilu tab switch <tab>          show it in every attached window, as gt goes
+                                 to it, with the keys vilu's: i types to it
   vilu tab close <tab> [-f]      close it, if nothing runs there; -f anyway
   vilu tab list [--json]         as vilu ls
 
