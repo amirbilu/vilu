@@ -178,7 +178,15 @@ pub struct Tab {
     pending: Option<(String, Instant)>,
     /// Its program printed since the last tick.
     fresh: bool,
+    /// When its first prompt was given to an agent that had said nothing
+    /// of what it does yet.
+    given: Option<Instant>,
 }
+
+/// An agent just given its first prompt is at work until it says so, for
+/// this long: one that waits for it is not told that it says nothing
+/// between the prompt and its first word.
+const SPEAKS_WITHIN: Duration = Duration::from_secs(10);
 
 /// An agent that has not come to take its first prompt by now did not
 /// start: the prompt is dropped, and not typed to whatever is there.
@@ -658,6 +666,7 @@ impl App {
             parent: None,
             pending: None,
             fresh: false,
+            given: None,
         });
         Ok(id)
     }
@@ -2174,6 +2183,8 @@ impl App {
         tab.terminal.key(KeyEvent::from(KeyCode::Enter));
         if tab.hooked {
             self.set_state(id, State::Working, None);
+        } else {
+            tab.given = Some(Instant::now());
         }
         true
     }
@@ -2475,6 +2486,10 @@ impl App {
                 "exited\t{}",
                 tab.said.as_deref().unwrap_or_default()
             ));
+        }
+        let given = |at: Instant| at.elapsed() < SPEAKS_WITHIN;
+        if !tab.hooked && tab.given.is_some_and(given) {
+            return Ok("working\t".into());
         }
         if !tab.hooked {
             return Err(format!(
@@ -3760,6 +3775,12 @@ mod tests {
         assert_eq!(app.tab_named("b"), Ok(second));
         assert!(app.tab_named("3").is_err() && app.tab_named("nope").is_err());
         // An agent that has not said what it does cannot be waited on.
+        assert!(app.tab_state("1").unwrap_err().contains("hooks install"));
+        // Just given its first prompt, it is at work until it says so; one
+        // that never does is said to say nothing.
+        app.tabs[0].given = Some(Instant::now());
+        assert_eq!(app.tab_state("1").unwrap(), "working\t");
+        app.tabs[0].given = Instant::now().checked_sub(SPEAKS_WITHIN);
         assert!(app.tab_state("1").unwrap_err().contains("hooks install"));
         app.set_state(first, State::Done, Some("All good".into()));
         assert_eq!(app.tab_state("1").unwrap(), "done\tAll good");
